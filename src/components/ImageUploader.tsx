@@ -1,95 +1,100 @@
-import { useRef, forwardRef, useImperativeHandle } from 'react';
 import { Upload, Camera } from 'lucide-react';
+import { readImageFile } from '../utils/helpers';
+
+const MAX_FILE_SIZE = 8 * 1024 * 1024; // 8MB
 
 interface ImageUploaderProps {
-  onImageSelected: (imageData: string) => void;
-  isLoading: boolean;
+  onImagesSelected: (images: string[]) => void;
+  allowMultiple?: boolean;
+  label?: string;
+  hint?: string;
 }
 
-interface ImageUploaderHandle {
-  trigger: () => void;
-}
+export function ImageUploader({
+  onImagesSelected,
+  allowMultiple = false,
+  label = '上传图片',
+  hint,
+}: ImageUploaderProps) {
+  const handleFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
 
-export const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(
-  function ImageUploader({ onImageSelected, isLoading }, ref) {
-    const fileInputRef = useRef<HTMLInputElement>(null);
-    const cameraInputRef = useRef<HTMLInputElement>(null);
+    const fileArray = Array.from(files);
+    const valid: File[] = [];
 
-    useImperativeHandle(ref, () => ({
-      trigger: () => fileInputRef.current?.click(),
-    }));
-
-    const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-
-      if (file.size > 5 * 1024 * 1024) {
-        alert('图片大小不能超过5MB');
-        return;
+    for (const f of fileArray) {
+      if (f.size > MAX_FILE_SIZE) {
+        alert(`${f.name || '图片'}大小不能超过 8MB`);
+        continue;
       }
+      valid.push(f);
+    }
 
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const maxSize = 800;
-          let width = img.width;
-          let height = img.height;
+    if (valid.length === 0) return;
 
-          if (width > height && width > maxSize) {
-            height = Math.round((height * maxSize) / width);
-            width = maxSize;
-          } else if (height > maxSize) {
-            width = Math.round((width * maxSize) / height);
-            height = maxSize;
-          }
+    try {
+      const images = await Promise.all(valid.map((f) => readImageFile(f)));
+      onImagesSelected(images);
+    } catch (err) {
+      console.error('图片读取失败', err);
+    }
+  };
 
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, width, height);
-            const compressed = canvas.toDataURL('image/jpeg', 0.8);
-            onImageSelected(compressed);
-          }
-        };
-        img.src = event.target?.result as string;
-      };
-      reader.readAsDataURL(file);
+  return (
+    <div className="image-uploader w-full">
+      <div className="mb-6 text-center">
+        <h2 className="text-xl font-bold bg-gradient-to-r from-purple-400 to-pink-400 bg-clip-text text-transparent mb-2">
+          {label}
+        </h2>
+        {hint && <p className="text-sm text-purple-300">{hint}</p>}
+      </div>
 
-      e.target.value = '';
-    };
-
-    return (
-      <div className="image-uploader">
-        <label className="upload-btn primary" htmlFor="file-input">
+      <div className="flex flex-col gap-4">
+        <label className="upload-btn primary upload-label">
           <Upload size={20} />
-          从相册选择
+          {allowMultiple ? '从相册选择（可多选）' : '从相册选择'}
+          <input
+            type="file"
+            accept="image/*"
+            multiple={allowMultiple}
+            onChange={(e) => {
+              handleFiles(e.target.files);
+              e.target.value = '';
+            }}
+            className="file-input-hidden"
+          />
         </label>
-        <input
-          id="file-input"
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          onChange={handleFileChange}
-          className="file-input-hidden"
-        />
 
-        <label className="upload-btn secondary" htmlFor="camera-input">
+        <label className="upload-btn secondary upload-label">
           <Camera size={20} />
           拍照上传
+          <input
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => {
+              handleFiles(e.target.files);
+              e.target.value = '';
+            }}
+            className="file-input-hidden"
+          />
         </label>
-        <input
-          id="camera-input"
-          ref={cameraInputRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          onChange={handleFileChange}
-          className="file-input-hidden"
-        />
       </div>
-    );
-  }
-);
+
+      <div className="camera-info mt-6">
+        <h3>上传说明</h3>
+        <ul>
+          <li>• 单张图片大小不超过 8MB</li>
+          <li>• 支持 JPG / PNG / WEBP 等常见图片格式</li>
+          <li>• 原始图片用于识别与保存，不做压缩</li>
+          <li>
+            • {allowMultiple
+              ? '可以一次选择多张图片（正反面可同时上传）'
+              : '一次上传一张图片，可多次上传添加正反面'}
+          </li>
+          <li>• 拍照时请保持光线充足、对焦清晰</li>
+        </ul>
+      </div>
+    </div>
+  );
+}

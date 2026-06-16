@@ -499,7 +499,9 @@ body {
   gap: 16px;
 }
 
-.upload-btn {
+.upload-btn,
+.upload-label {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -511,21 +513,25 @@ body {
   cursor: pointer;
   transition: all 0.3s ease;
   user-select: none;
+  -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
 
 .file-input-hidden {
   position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
   opacity: 0;
+  cursor: pointer;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 0;
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 .upload-btn.primary {
@@ -718,7 +724,9 @@ body {
 
 .preview-card.add-more button,
 .add-more-label {
+  position: relative;
   width: 100%;
+  min-height: 200px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -734,6 +742,9 @@ body {
   border-radius: 12px;
   font-weight: 500;
   -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  text-align: center;
 }
 
 .preview-card.add-more button:hover,

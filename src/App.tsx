@@ -5,11 +5,11 @@ import { CameraPage } from './pages/CameraPage';
 import { ScanPage } from './pages/ScanPage';
 import { CollectionPage } from './pages/CollectionPage';
 import { GalleryPage } from './pages/GalleryPage';
-import { useAppStore } from './store/useAppStore';
 import { loadModel } from './utils/tfClassifier';
+import { ViewType } from './types';
 
 function App() {
-  const { currentView, setCurrentView } = useAppStore();
+  const [currentView, setCurrentView] = useState<ViewType>('home');
   const [modelReady, setModelReady] = useState(false);
 
   useEffect(() => {
@@ -21,7 +21,7 @@ function App() {
   const renderPage = () => {
     switch (currentView) {
       case 'home':
-        return <HomePage />;
+        return <HomePage setCurrentView={setCurrentView} />;
       case 'camera':
         return <CameraPage />;
       case 'scan':
@@ -31,7 +31,7 @@ function App() {
       case 'gallery':
         return <GalleryPage />;
       default:
-        return <HomePage />;
+        return <HomePage setCurrentView={setCurrentView} />;
     }
   };
 

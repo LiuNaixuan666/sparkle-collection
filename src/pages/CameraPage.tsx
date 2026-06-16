@@ -1,144 +1,230 @@
-import { useState, useRef, useEffect } from 'react';
-import { Sparkles } from 'lucide-react';
-import { ImageUploader } from '../components/ImageUploader';
-import { RecognitionResult } from '../components/RecognitionResult';
+import { useState } from 'react';
+import { Camera, Heart, Sparkles } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { generateId, assignSideToImage } from '../utils/helpers';
-import { ItemType, ItemImage } from '../types';
-
-interface PendingImage {
-  id: string;
-  imageData: string;
-  side: 'front' | 'back';
-  autoDetected: boolean;
-  analyzing: boolean;
-}
+import { generateId, recognizePrismCode, makeThumbnail, readImageFile } from '../utils/helpers';
+import { CollectionItem, ItemType } from '../types';
 
 export function CameraPage() {
-  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [detectingSide, setDetectingSide] = useState(false);
-  const { addToCollection, collection } = useAppStore();
-  const uploaderRef = useRef<{ trigger: () => void } | null>(null);
+  const { addItem } = useAppStore();
+  const [type, setType] = useState<ItemType>('prism');
+  const [frontImage, setFrontImage] = useState<string | null>(null);
+  const [backImage, setBackImage] = useState<string | null>(null);
+  const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+  const [clarity, setClarity] = useState<'clear' | 'unclear'>('clear');
+  const [owned, setOwned] = useState(true);
+  const [processing, setProcessing] = useState(false);
+  const [successMessage, setSuccessMessage] = useState('');
 
-  const handleImageSelected = async (data: string) => {
-    setIsLoading(true);
-    setDetectingSide(true);
-
-    const newImageId = generateId();
-    const newImage: PendingImage = {
-      id: newImageId,
-      imageData: data,
-      side: 'front',
-      autoDetected: false,
-      analyzing: true,
-    };
-
-    setPendingImages((prev) => [...prev, newImage]);
-
-    const { side, autoDetected } = await assignSideToImage(data, pendingImages.map(p => ({
-      id: p.id,
-      imageData: p.imageData,
-      side: p.side,
-    })));
-
-    setPendingImages((prev) =>
-      prev.map((img) =>
-        img.id === newImageId
-          ? { ...img, side, autoDetected, analyzing: false }
-          : img
-      )
-    );
-
-    setDetectingSide(false);
-    setIsLoading(false);
+  const handleFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    side: 'front' | 'back'
+  ) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setProcessing(true);
+    try {
+      const originalData = await readImageFile(files[0]);
+      if (side === 'front') {
+        setFrontImage(originalData);
+        const detected = await recognizePrismCode(originalData);
+        if (detected && !code) {
+          setCode(detected);
+        }
+        if (type === 'prism' && detected === '') {
+          setClarity('unclear');
+        }
+      } else {
+        setBackImage(originalData);
+      }
+    } catch (err) {
+      alert('图片处理失败，请重试');
+    } finally {
+      setProcessing(false);
+    }
+    e.target.value = '';
   };
 
-  const handleAddToCollection = (name: string, type: ItemType) => {
-    if (pendingImages.length === 0) return;
+  const handleSave = () => {
+    if (!frontImage && !backImage && !code.trim()) {
+      alert('请至少上传一张图片或填写代码');
+      return;
+    }
+    const images = [];
+    if (frontImage) {
+      images.push({
+        id: generateId(),
+        imageData: frontImage,
+        side: 'front' as const,
+      });
+    }
+    if (backImage) {
+      images.push({
+        id: generateId(),
+        imageData: backImage,
+        side: 'back' as const,
+      });
+    }
+    if (!frontImage) {
+      images.push({
+        id: generateId(),
+        imageData: null,
+        side: 'front' as const,
+      });
+    }
+    if (!backImage) {
+      images.push({
+        id: generateId(),
+        imageData: null,
+        side: 'back' as const,
+      });
+    }
 
-    const images: ItemImage[] = pendingImages.map((p) => ({
-      id: p.id,
-      imageData: p.imageData,
-      side: p.side,
-      autoDetected: p.autoDetected,
-    }));
-
-    addToCollection({
+    const newItem: CollectionItem = {
       id: generateId(),
       type,
-      name,
+      name: name.trim(),
+      code: code.trim() || '',
       images,
+      clarity,
+      owned,
       dateAdded: Date.now(),
-    });
-
-    setPendingImages([]);
-    alert(`已添加 "${name}" ${images.length > 1 ? '(含正反面)' : ''}到你的收藏！`);
-  };
-
-  const handleSwapSide = (imageId: string) => {
-    setPendingImages((prev) =>
-      prev.map((img) =>
-        img.id === imageId
-          ? { ...img, side: img.side === 'front' ? 'back' : 'front', autoDetected: false }
-          : img
-      )
-    );
-  };
-
-  const handleRemoveImage = (imageId: string) => {
-    setPendingImages((prev) => prev.filter((img) => img.id !== imageId));
-  };
-
-  const handleClear = () => {
-    setPendingImages([]);
-    setIsLoading(false);
-  };
-
-  const handleContinueUpload = () => {
-    uploaderRef.current?.trigger();
+    };
+    addItem(newItem);
+    setFrontImage(null);
+    setBackImage(null);
+    setCode('');
+    setName('');
+    setClarity('clear');
+    setOwned(true);
+    setSuccessMessage('已加入图鉴！');
+    setTimeout(() => setSuccessMessage(''), 2000);
   };
 
   return (
     <div className="camera-page">
       <header className="page-header">
         <h1>
-          <Sparkles size={24} />
-          识别
+          <Camera size={24} />
+          单个物品添加
         </h1>
-        <p>上传棱石或卡片照片，支持正反面识别</p>
+        <p>上传一个物品的正反面照片</p>
       </header>
 
-      <div className="camera-content">
-        {pendingImages.length === 0 ? (
-          <ImageUploader
-            ref={uploaderRef}
-            onImageSelected={handleImageSelected}
-            isLoading={isLoading}
-          />
-        ) : (
-          <RecognitionResult
-            images={pendingImages}
-            isLoading={isLoading}
-            detectingSide={detectingSide}
-            onAddToCollection={handleAddToCollection}
-            onClear={handleClear}
-            onSwapSide={handleSwapSide}
-            onRemoveImage={handleRemoveImage}
-            onImageSelected={handleImageSelected}
-            collectionSize={collection.length}
-          />
-        )}
+      <div className="type-switcher">
+        <button className={`type-btn prism ${type === 'prism' ? 'selected' : ''}`} onClick={() => setType('prism')}>棱石</button>
+        <button className={`type-btn card ${type === 'card' ? 'selected' : ''}`} onClick={() => setType('card')}>卡片</button>
       </div>
 
-      <div className="camera-info">
-        <h3>温馨提示</h3>
-        <ul>
-          <li>• 请确保光线充足，图片清晰</li>
-          <li>• 系统会自动尝试识别正反面</li>
-          <li>• 可以上传多张图片（正反面）</li>
-          <li>• 如果识别错误，可以手动切换正反面</li>
-        </ul>
+      <div className="single-upload-zone">
+        <div className="upload-slot front-slot">
+          <label className="upload-slot-label">
+            <div className="slot-preview">
+              {frontImage ? (
+                <img src={frontImage} alt="正面" />
+              ) : (
+                <div className="slot-placeholder">
+                  <Sparkles size={32} />
+                  <span>正面</span>
+                </div>
+              )}
+            </div>
+            <span className="slot-text">点击上传正面</span>
+            <input
+              type="file"
+              accept="image/*"
+              className="file-input-hidden"
+              onChange={(e) => handleFileChange(e, 'front')}
+            />
+          </label>
+        </div>
+        <div className="upload-slot back-slot">
+          <label className="upload-slot-label">
+            <div className="slot-preview">
+              {backImage ? (
+                <img src={backImage} alt="背面" />
+              ) : (
+                <div className="slot-placeholder">
+                  <Sparkles size={32} />
+                  <span>背面（可空）</span>
+                </div>
+              )}
+            </div>
+            <span className="slot-text">点击上传背面</span>
+            <input
+              type="file"
+              accept="image/*"
+              className="file-input-hidden"
+              onChange={(e) => handleFileChange(e, 'back')}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div className="single-form-area">
+        <div className="form-group">
+          <label className="form-label">代码（棱石编号）</label>
+          <input
+            type="text"
+            className="form-input"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="例如 11-045（可自动识别）"
+          />
+        </div>
+
+        <div className="form-group">
+          <label className="form-label">名称（可选）</label>
+          <input
+            type="text"
+            className="form-input"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="给它起个名字"
+          />
+        </div>
+
+        <div className="form-group">
+          <label className="form-label">清晰度</label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              className={`small-btn ${clarity === 'clear' ? 'primary' : ''}`}
+              onClick={() => setClarity('clear')}
+            >
+              清晰
+            </button>
+            <button
+              className={`small-btn ${clarity === 'unclear' ? 'primary' : ''}`}
+              onClick={() => setClarity('unclear')}
+            >
+              不明确
+            </button>
+          </div>
+        </div>
+
+        <div className="form-group">
+          <label className="form-label">状态</label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              className={`small-btn ${owned ? 'primary' : ''}`}
+              onClick={() => setOwned(true)}
+            >
+              已拥有（收藏）
+            </button>
+            <button
+              className={`small-btn ${!owned ? 'primary' : ''}`}
+              onClick={() => setOwned(false)}
+            >
+              想要（仅图鉴）
+            </button>
+          </div>
+        </div>
+
+        <button className="confirm-save-btn" onClick={handleSave} disabled={processing}>
+          {processing ? '处理中...' : '加入图鉴'}
+        </button>
+
+        {successMessage && <p className="success-message">{successMessage}</p>}
       </div>
     </div>
   );

@@ -16,7 +16,7 @@ const navItems: { view: ViewType; icon: typeof Home; label: string }[] = [
 
 export function BottomNav({ currentView, onNavigate }: BottomNavProps) {
   return (
-    <nav className="bottom-nav">
+    <nav className="nav-bar">
       {navItems.map(({ view, icon: Icon, label }) => (
         <button
           key={view}

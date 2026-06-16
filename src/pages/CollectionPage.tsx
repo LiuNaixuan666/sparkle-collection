@@ -1,124 +1,84 @@
 import { useState } from 'react';
-import { FolderOpen, Grid, List, Download, Upload } from 'lucide-react';
+import { Heart, Search } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { ItemCard } from '../components/ItemCard';
-
-type ViewMode = 'grid' | 'list';
+import { HeartCard } from '../components/HeartCard';
 
 export function CollectionPage() {
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const { items, removeItem, toggleOwned } = useAppStore();
   const [filter, setFilter] = useState<'all' | 'prism' | 'card'>('all');
-  const { collection, removeFromCollection, exportData, importData } = useAppStore();
+  const [searchQuery, setSearchQuery] = useState('');
+  const [editingItem, setEditingItem] = useState<typeof items[0] | null>(null);
 
-  const filteredCollection = collection.filter((item) => {
-    if (filter === 'all') return true;
-    return item.type === filter;
+  const ownedItems = items.filter((item) => item.owned);
+  const filteredItems = ownedItems.filter((item) => {
+    if (filter === 'prism' && item.type !== 'prism') return false;
+    if (filter === 'card' && item.type !== 'card') return false;
+    if (searchQuery) {
+      const q = searchQuery.trim().toLowerCase();
+      return item.code.toLowerCase().includes(q) || item.name.toLowerCase().includes(q);
+    }
+    return true;
   });
-
-  const handleExport = () => {
-    const data = exportData();
-    const blob = new Blob([data], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `sparkle-collection-${new Date().toISOString().split('T')[0]}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleImport = () => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.json';
-    input.onchange = (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
-      if (!file) return;
-
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const content = event.target?.result as string;
-        const success = importData(content);
-        if (success) {
-          alert('导入成功！');
-        } else {
-          alert('导入失败，请检查文件格式。');
-        }
-      };
-      reader.readAsText(file);
-    };
-    input.click();
-  };
 
   return (
     <div className="collection-page">
       <header className="page-header">
         <h1>
-          <FolderOpen size={24} />
+          <Heart size={24} />
           我的收藏
         </h1>
-        <p>共 {collection.length} 件收藏品</p>
+        <p>已拥有 {ownedItems.length} 件物品</p>
       </header>
 
-      <div className="collection-controls">
+      <div className="gallery-controls">
+        <div className="search-box">
+          <Search size={18} />
+          <input
+            type="text"
+            placeholder="搜索代码或名称..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+        </div>
         <div className="filter-tabs">
-          <button
-            className={`filter-tab ${filter === 'all' ? 'active' : ''}`}
-            onClick={() => setFilter('all')}
-          >
-            全部
-          </button>
-          <button
-            className={`filter-tab ${filter === 'prism' ? 'active' : ''}`}
-            onClick={() => setFilter('prism')}
-          >
-            棱石
-          </button>
-          <button
-            className={`filter-tab ${filter === 'card' ? 'active' : ''}`}
-            onClick={() => setFilter('card')}
-          >
-            卡片
-          </button>
-        </div>
-
-        <div className="view-controls">
-          <button
-            className={`view-btn ${viewMode === 'grid' ? 'active' : ''}`}
-            onClick={() => setViewMode('grid')}
-          >
-            <Grid size={20} />
-          </button>
-          <button
-            className={`view-btn ${viewMode === 'list' ? 'active' : ''}`}
-            onClick={() => setViewMode('list')}
-          >
-            <List size={20} />
-          </button>
+          <button className={`filter-tab ${filter === 'all' ? 'active' : ''}`} onClick={() => setFilter('all')}>全部</button>
+          <button className={`filter-tab ${filter === 'prism' ? 'active' : ''}`} onClick={() => setFilter('prism')}>棱石</button>
+          <button className={`filter-tab ${filter === 'card' ? 'active' : ''}`} onClick={() => setFilter('card')}>卡片</button>
         </div>
       </div>
 
-      <div className="io-buttons">
-        <button className="io-btn" onClick={handleExport}>
-          <Download size={16} />
-          导出
-        </button>
-        <button className="io-btn" onClick={handleImport}>
-          <Upload size={16} />
-          导入
-        </button>
-      </div>
-
-      {filteredCollection.length === 0 ? (
+      {ownedItems.length === 0 ? (
         <div className="empty-state">
-          <FolderOpen size={64} className="empty-icon" />
-          <h2>暂无收藏</h2>
-          <p>去识别页面添加你的第一件收藏品吧！</p>
+          <Heart size={64} className="empty-icon" />
+          <h2>还没有收藏</h2>
+          <p>从扫描页或图鉴添加已拥有的物品</p>
         </div>
       ) : (
-        <div className={`collection-grid ${viewMode}`}>
-          {filteredCollection.map((item) => (
-            <ItemCard key={item.id} item={item} onDelete={removeFromCollection} />
+        <div className="gallery-grid">
+          {filteredItems.map((item) => (
+            <HeartCard
+              key={item.id}
+              item={item}
+              onEdit={() => setEditingItem(item)}
+              onDelete={(id) => { if (confirm('确认从收藏中移除？')) toggleOwned(id); }}
+              onToggleOwned={toggleOwned}
+            />
           ))}
+        </div>
+      )}
+
+      {editingItem && (
+        <div className="modal-overlay" onClick={() => setEditingItem(null)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>编辑物品</h2>
+              <button className="close-btn" onClick={() => setEditingItem(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <p>请前往"图鉴"页面编辑此物品。</p>
+              <button className="confirm-save-btn" onClick={() => setEditingItem(null)}>知道了</button>
+            </div>
+          </div>
         </div>
       )}
     </div>
