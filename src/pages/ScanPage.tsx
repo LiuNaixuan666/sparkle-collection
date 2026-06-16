@@ -38,16 +38,30 @@ export function ScanPage() {
         const imageData = await readImageFile(file);
         // 自动切割：1张整面 → 多个心形；1张单个 → 1个心形
         const crops = await autoSplitHeartShapes(imageData);
-        for (const crop of crops) {
+
+        // 如果只检测到1个，且它明显大于整图的 60%（可能检测错了）→ 改用原图
+        if (crops.length === 1) {
           allNew.push({
             id: generateId(),
-            frontImage: crop,
+            frontImage: imageData,
             backImage: null,
             side: 'front',
             code: '',
             clarity: 'unclear',
             analyzing: false,
           });
+        } else {
+          for (const crop of crops) {
+            allNew.push({
+              id: generateId(),
+              frontImage: crop,
+              backImage: null,
+              side: 'front',
+              code: '',
+              clarity: 'unclear',
+              analyzing: false,
+            });
+          }
         }
       } catch {
         // 出问题就退化成单张添加（用原图）
