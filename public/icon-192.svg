@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#1e1b2e"/>
+      <stop offset="100%" style="stop-color:#2d2640"/>
+    </linearGradient>
+    <linearGradient id="gemGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#c084fc"/>
+      <stop offset="50%" style="stop-color:#f472b6"/>
+      <stop offset="100%" style="stop-color:#fcd34d"/>
+    </linearGradient>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
+      <feMerge>
+        <feMergeNode in="coloredBlur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="192" height="192" rx="44" fill="url(#bgGrad)"/>
+  <g transform="translate(96,96)" filter="url(#glow)">
+    <polygon points="0,-50 35,-20 28,30 -28,30 -35,-20" fill="url(#gemGrad)" stroke="#fff" stroke-width="2" stroke-opacity="0.3"/>
+    <polygon points="0,-50 35,-20 0,5 -35,-20" fill="#fff" fill-opacity="0.2"/>
+    <polygon points="0,5 35,-20 28,30" fill="#fff" fill-opacity="0.1"/>
+    <polygon points="0,5 -35,-20 -28,30" fill="#000" fill-opacity="0.15"/>
+    <circle cx="-15" cy="-30" r="3" fill="#fff" fill-opacity="0.8"/>
+    <circle cx="12" cy="-15" r="2" fill="#fff" fill-opacity="0.6"/>
+  </g>
+</svg>
