@@ -308,246 +308,50 @@ function countDigitGaps(colSums: number[], threshold: number): number {
 }
 
 /**
- * 从一张大图中自动检测并切割出多个棱石/卡片
- *
- * 双策略检测（针对米色/灰色/粉色背景的真实场景）：
- *  - 主策略：用更大邻域(11x11)的局部对比来找物体 —— 不依赖背景色
- *  - 兜底策略：网格分割（把图按 4-6 等分，把有足够"变化"的格子合并为单个物区域
+ * 围绕指定坐标裁剪一个正方形区域（用于"点击标记"模式）
+ * @param imageData 原图
+ * @param relX 点击点 X 坐标（0~1 的相对坐标）
+ * @param relY 点击点 Y 坐标（0~1 的相对坐标）
+ * @param relSize 裁剪框大小（0~1 的相对值，即占图片短边的比例）
  */
-export async function autoSplitHeartShapes(imageData: string): Promise<string[]> {
+export function cropRegionAt(imageData: string, relX: number, relY: number, relSize: number): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      // Step 1: 缩小到 800px 分析
-      const maxDim = 800;
-      let w = img.width;
-      let h = img.height;
-      const scale = Math.min(1, maxDim / Math.max(w, h));
-      w = Math.round(w * scale);
-      h = Math.round(h * scale);
+      const w = img.width;
+      const h = img.height;
+      // 以图片短边为基准计算裁剪尺寸
+      const shortSide = Math.min(w, h);
+      const size = Math.round(relSize * shortSide);
+      const half = size / 2;
+      const cx = relX * w;
+      const cy = relY * h;
+
+      // 裁剪区域，不超出图片边界
+      const x0 = Math.max(0, Math.round(cx - half));
+      const y0 = Math.max(0, Math.round(cy - half));
+      const cropW = Math.min(size, w - x0);
+      const cropH = Math.min(size, h - y0);
+
       const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
+      canvas.width = cropW;
+      canvas.height = cropH;
       const ctx = canvas.getContext('2d');
-      if (!ctx) { resolve([imageData]); return; }
-      ctx.drawImage(img, 0, 0, w, h);
-      const imageDataObj = ctx.getImageData(0, 0, w, h);
-      const data = imageDataObj.data;
-      const totalPixels = w * h;
-
-      // ===== Step 2: 计算 "局部对比量" 图（更大邻域）
-      const contrast: Float32Array = new Float32Array(totalPixels);
-      const kernel = 5; // 11x11 邻域
-      for (let y = kernel; y < h - kernel; y++) {
-        for (let x = kernel; x < w - kernel; x++) {
-          const ci = (y * w + x) * 4;
-          const cr = data[ci], cg = data[ci + 1], cb = data[ci + 2];
-          let maxDiff = 0;
-          let sumDiff = 0;
-          let cnt = 0;
-          for (let dy2 = -kernel; dy2 <= kernel; dy2 += 2) {
-            for (let dx2 = -kernel; dx2 <= kernel; dx2 += 2) {
-              if (dx2 === 0 && dy2 === 0) continue;
-              const ni = ((y + dy2) * w + (x + dx2)) * 4;
-              const dr = cr - data[ni], dg = cg - data[ni + 1], db = cb - data[ni + 2];
-              const diff = Math.sqrt(dr * dr + dg * dg + db * db);
-              if (diff > maxDiff) maxDiff = diff;
-              sumDiff += diff;
-              cnt++;
-            }
-          }
-          contrast[y * w + x] = Math.max(maxDiff * 0.6, (sumDiff / Math.max(1, cnt)) * 0.4);
-        }
-      }
-
-      // ===== Step 3: 找"有足够对比量"的连通域
-      const sortedContrastVals: number[] = [];
-      for (let i = 0; i < totalPixels; i++) if (contrast[i] > 0) sortedContrastVals.push(contrast[i]);
-      sortedContrastVals.sort((a, b) => a - b);
-      let medianContrast = 15;
-      if (sortedContrastVals.length > 0) {
-        medianContrast = sortedContrastVals[Math.floor(sortedContrastVals.length * 0.5)];
-      }
-      const fgThresh = Math.max(8, medianContrast * 0.8);
-
-      const fg: Uint8Array = new Uint8Array(totalPixels);
-      for (let i = 0; i < totalPixels; i++) {
-        if (contrast[i] > fgThresh) fg[i] = 1;
-      }
-
-      // 轻度膨胀
-      const fg2: Uint8Array = new Uint8Array(totalPixels);
-      for (let y = 1; y < h - 1; y++) {
-        for (let x = 1; x < w - 1; x++) {
-          if (fg[y * w + x] === 1) { fg2[y * w + x] = 1; continue; }
-          let ngCount = 0;
-          for (let dy2 = -1; dy2 <= 1; dy2++)
-            for (let dx2 = -1; dx2 <= 1; dx2++) {
-              if (dx2 === 0 && dy2 === 0) continue;
-              if (fg[(y + dy2) * w + (x + dx2)] === 1) ngCount++;
-            }
-          if (ngCount >= 3) fg2[y * w + x] = 1;
-        }
-      }
-
-      // ===== Step 4: 连通域（BFS）
-      const visited = new Uint8Array(totalPixels);
-      const regions: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] = [];
-      const queue: number[] = [];
-      const dxOff = [1, -1, 0, 0, 1, 1, -1, -1];
-      const dyOff = [0, 0, 1, -1, 1, -1, 1, -1];
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const idx = y * w + x;
-          if (visited[idx] || fg2[idx] === 0) continue;
-          queue.length = 0; queue.push(idx); visited[idx] = 1;
-          let minX = x, maxX = x, minY = y, maxY = y, area = 0, sumX = 0, sumY = 0;
-          while (queue.length > 0) {
-            const cur = queue.pop()!;
-            const cy3 = Math.floor(cur / w);
-            const cx3 = cur - cy3 * w;
-            area++; sumX += cx3; sumY += cy3;
-            if (cx3 < minX) minX = cx3;
-            if (cx3 > maxX) maxX = cx3;
-            if (cy3 < minY) minY = cy3;
-            if (cy3 > maxY) maxY = cy3;
-            for (let k = 0; k < 8; k++) {
-              const nx = cx3 + dxOff[k]; const ny = cy3 + dyOff[k];
-              if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-              const ni = ny * w + nx;
-              if (!visited[ni] && fg2[ni] === 1) { visited[ni] = 1; queue.push(ni); }
-            }
-          }
-          regions.push({ x0: minX, y0: minY, x1: maxX, y1: maxY, area, cx: sumX / area, cy: sumY / area });
-        }
-      }
-
-      // ===== Step 5: 过滤
-      const minArea = Math.max(300, totalPixels * 0.0015);
-      const maxArea = totalPixels * 0.25;
-      let filteredRegions = regions.filter((r) => {
-        if (r.area < minArea || r.area > maxArea) return false;
-        const rw = r.x1 - r.x0;
-        const rh = r.y1 - r.y0;
-        if (rw === 0 || rh === 0) return false;
-        const aspect = rw / rh;
-        if (aspect < 0.3 || aspect > 3.0) return false;
-        const fillRatio = r.area / (rw * rh);
-        if (fillRatio < 0.05) return false;
-        return true;
-      });
-
-      // ===== Step 6: 如果主策略检测太少 (< 2)，用网格分割兜底
-      if (filteredRegions.length < 2) {
-        const gridResults: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[][] = [];
-
-        for (const gridN of [4, 5, 6]) {
-          const gw = Math.floor(w / gridN);
-          const gh = Math.floor(h / gridN);
-          const grid: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] = [];
-          for (let gy = 0; gy < gridN; gy++) {
-            for (let gx = 0; gx < gridN; gx++) {
-              const gx0 = gx * gw;
-              const gy0 = gy * gh;
-              const gx1 = Math.min(w, gx0 + gw);
-              const gy1 = Math.min(h, gy0 + gh);
-              let cellSum = 0;
-              let cellCnt = 0;
-              for (let y = gy0; y < gy1; y += 3) {
-                for (let x = gx0; x < gx1; x += 3) {
-                  cellSum += contrast[y * w + x];
-                  cellCnt++;
-                }
-              }
-              const cellAvg = cellSum / Math.max(1, cellCnt);
-              if (cellAvg > medianContrast * 0.7) {
-                grid.push({
-                  x0: gx0, y0: gy0, x1: gx1, y1: gy1,
-                  area: (gx1 - gx0) * (gy1 - gy0),
-                  cx: (gx0 + gx1) / 2, cy: (gy0 + gy1) / 2,
-                });
-              }
-            }
-          }
-          gridResults.push(grid);
-        }
-        const bestGrid = gridResults.reduce((best, cur) => (cur.length > best.length ? cur : best), gridResults[0]);
-
-        if (bestGrid.length > 0) {
-          const merged: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] = [];
-          const usedCell = new Uint8Array(bestGrid.length);
-          for (let i = 0; i < bestGrid.length; i++) {
-            if (usedCell[i]) continue;
-            let mergedReg = { ...bestGrid[i] };
-            usedCell[i] = 1;
-            let changed = true;
-            while (changed) {
-              changed = false;
-              for (let j = 0; j < bestGrid.length; j++) {
-                if (usedCell[j]) continue;
-                const other = bestGrid[j];
-                const dx = Math.max(mergedReg.x0, other.x0) - Math.min(mergedReg.x1, other.x1);
-                const dy = Math.max(mergedReg.y0, other.y0) - Math.min(mergedReg.y1, other.y1);
-                if (dx <= 0 && dy <= 0) {
-                  mergedReg.x0 = Math.min(mergedReg.x0, other.x0);
-                  mergedReg.y0 = Math.min(mergedReg.y0, other.y0);
-                  mergedReg.x1 = Math.max(mergedReg.x1, other.x1);
-                  mergedReg.y1 = Math.max(mergedReg.y1, other.y1);
-                  mergedReg.area = (mergedReg.x1 - mergedReg.x0) * (mergedReg.y1 - mergedReg.y0);
-                  mergedReg.cx = (mergedReg.x0 + mergedReg.x1) / 2;
-                  mergedReg.cy = (mergedReg.y0 + mergedReg.y1) / 2;
-                  usedCell[j] = 1;
-                  changed = true;
-                }
-              }
-            }
-            merged.push(mergedReg);
-          }
-          filteredRegions = merged;
-        }
-      }
-
-      // ===== Step 7: 如果还是太少 (< 2)，返回整张图
-      if (filteredRegions.length < 2) {
-        resolve([imageData]);
-        return;
-      }
-
-      // 排序：从上到下，从左到右
-      filteredRegions.sort((a, b) => {
-        const ah = a.y1 - a.y0;
-        if (Math.abs(a.cy - b.cy) > ah * 0.6) return a.cy - b.cy;
-        return a.cx - b.cx;
-      });
-
-      // ===== Step 8: 裁剪（减小 padding 到 10%）
-      const crops: string[] = [];
-      const scaleX = img.width / w;
-      const scaleY = img.height / h;
-      const outCanvas = document.createElement('canvas');
-      const outCtx = outCanvas.getContext('2d');
-      if (!outCtx) { resolve([imageData]); return; }
-      for (const r of filteredRegions) {
-        const regionW = r.x1 - r.x0;
-        const regionH = r.y1 - r.y0;
-        const padX = Math.max(8, Math.floor(regionW * 0.10));
-        const padY = Math.max(8, Math.floor(regionH * 0.10));
-        const x0 = Math.max(0, r.x0 - padX);
-        const y0 = Math.max(0, r.y0 - padY);
-        const x1 = Math.min(w, r.x1 + padX);
-        const y1 = Math.min(h, r.y1 + padY);
-        const cropW = x1 - x0;
-        const cropH = y1 - y0;
-        outCanvas.width = cropW;
-        outCanvas.height = cropH;
-        outCtx.drawImage(img, x0 * scaleX, y0 * scaleY, cropW * scaleX, cropH * scaleY, 0, 0, cropW, cropH);
-        crops.push(outCanvas.toDataURL('image/png'));
-      }
-      resolve(crops);
+      if (!ctx) { resolve(imageData); return; }
+      ctx.drawImage(img, x0, y0, cropW, cropH, 0, 0, cropW, cropH);
+      resolve(canvas.toDataURL('image/png'));
     };
-    img.onerror = () => resolve([imageData]);
+    img.onerror = () => resolve(imageData);
     img.src = imageData;
   });
+}
+
+/**
+ * 保留 autoSplitHeartShapes 用于兼容，但实际上改用"用户点击"模式
+ * 此函数现在仅返回整张图（由上层 ScanPage 负责让用户标记）
+ */
+export async function autoSplitHeartShapes(imageData: string): Promise<string[]> {
+  return [imageData];
 }
 
 /**
