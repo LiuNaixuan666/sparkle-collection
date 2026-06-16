@@ -716,7 +716,8 @@ body {
   display: flex;
 }
 
-.preview-card.add-more button {
+.preview-card.add-more button,
+.add-more-label {
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -730,9 +731,13 @@ body {
   cursor: pointer;
   transition: all 0.3s ease;
   padding: 16px;
+  border-radius: 12px;
+  font-weight: 500;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.preview-card.add-more button:hover {
+.preview-card.add-more button:hover,
+.add-more-label:hover {
   border-color: var(--primary);
   color: var(--primary);
 }

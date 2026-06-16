@@ -125,7 +125,7 @@ export function CameraPage() {
             onClear={handleClear}
             onSwapSide={handleSwapSide}
             onRemoveImage={handleRemoveImage}
-            onContinueUpload={handleContinueUpload}
+            onImageSelected={handleImageSelected}
             collectionSize={collection.length}
           />
         )}

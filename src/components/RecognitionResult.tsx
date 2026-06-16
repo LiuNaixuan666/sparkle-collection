@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { RotateCcw, Plus, X, Sparkles, RefreshCw, Loader2 } from 'lucide-react';
+import { useState, useRef } from 'react';
+import { RotateCcw, Plus, X, Sparkles, RefreshCw, Loader2, Upload } from 'lucide-react';
 import { ItemType } from '../types';
 
 interface PendingImage {
@@ -18,7 +18,7 @@ interface RecognitionResultProps {
   onClear: () => void;
   onSwapSide: (imageId: string) => void;
   onRemoveImage: (imageId: string) => void;
-  onContinueUpload: () => void;
+  onImageSelected: (imageData: string) => void;
   collectionSize: number;
 }
 
@@ -30,17 +30,59 @@ export function RecognitionResult({
   onClear,
   onSwapSide,
   onRemoveImage,
-  onContinueUpload,
+  onImageSelected,
   collectionSize,
 }: RecognitionResultProps) {
   const [name, setName] = useState('');
   const [selectedType, setSelectedType] = useState<ItemType | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const hasFront = images.some((i) => i.side === 'front');
   const hasBack = images.some((i) => i.side === 'back');
   const frontImage = images.find((i) => i.side === 'front');
   const backImage = images.find((i) => i.side === 'back');
   const canSubmit = images.length > 0 && name.trim() && selectedType;
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      alert('图片大小不能超过5MB');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const maxSize = 800;
+        let width = img.width;
+        let height = img.height;
+
+        if (width > height && width > maxSize) {
+          height = Math.round((height * maxSize) / width);
+          width = maxSize;
+        } else if (height > maxSize) {
+          width = Math.round((width * maxSize) / height);
+          height = maxSize;
+        }
+
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.8);
+          onImageSelected(compressed);
+        }
+      };
+      img.src = event.target?.result as string;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   if (isLoading && images.length === 0) {
     return (
@@ -110,10 +152,18 @@ export function RecognitionResult({
         ))}
 
         <div className="preview-card add-more">
-          <button onClick={onContinueUpload}>
+          <label className="add-more-label" htmlFor="add-more-input">
             <Plus size={32} />
             <span>添加{!hasFront ? '正面' : !hasBack ? '反面' : '更多图片'}</span>
-          </button>
+          </label>
+          <input
+            id="add-more-input"
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleFileChange}
+            className="file-input-hidden"
+          />
         </div>
       </div>
 
