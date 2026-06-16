@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react';
 import { Sparkles, RotateCcw, Plus, Check, Camera, Trash2 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { generateId, recognizePrismCode, autoSplitHeartShapes, readImageFile } from '../utils/helpers';
+import { generateId, autoSplitHeartShapes, readImageFile } from '../utils/helpers';
 import { CollectionItem, ItemType, ItemImage, ImageSide } from '../types';
 
 interface PendingItem {
@@ -15,10 +15,11 @@ interface PendingItem {
 }
 
 export function ScanPage() {
-  const { addItem, items } = useAppStore();
+  const { addItem, items, setItemImage } = useAppStore();
   const [pendingItems, setPendingItems] = useState<PendingItem[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [selectedType, setSelectedType] = useState<ItemType>('prism');
+  const [analyzeProgress, setAnalyzeProgress] = useState<{ current: number; total: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -27,43 +28,30 @@ export function ScanPage() {
     setIsAnalyzing(true);
 
     const fileArr = Array.from(files).filter((f) => f.size <= 8 * 1024 * 1024);
+    setAnalyzeProgress({ current: 0, total: fileArr.length });
     const allNew: PendingItem[] = [];
 
-    for (const file of fileArr) {
-      const imageData = await readImageFile(file);
-
-      // 尝试自动切割 — 如果找到多物品，每个变成一个卡片
+    for (let fi = 0; fi < fileArr.length; fi++) {
+      const file = fileArr[fi];
+      setAnalyzeProgress({ current: fi + 1, total: fileArr.length });
       try {
+        const imageData = await readImageFile(file);
+        // 自动切割：1张整面 → 多个心形；1张单个 → 1个心形
         const crops = await autoSplitHeartShapes(imageData);
-        if (crops.length > 1) {
-          // 检测到多个物品：每个添加为一个待保存卡片
-          for (const crop of crops) {
-            const detectedCode = await recognizePrismCode(crop);
-            allNew.push({
-              id: generateId(),
-              frontImage: crop,
-              backImage: null,
-              side: 'front',
-              code: detectedCode,
-              clarity: detectedCode ? 'clear' : 'unclear',
-              analyzing: false,
-            });
-          }
-        } else {
-          // 单张图片：作为一个物品
-          const detectedCode = await recognizePrismCode(imageData);
+        for (const crop of crops) {
           allNew.push({
             id: generateId(),
-            frontImage: imageData,
+            frontImage: crop,
             backImage: null,
             side: 'front',
-            code: detectedCode,
-            clarity: detectedCode ? 'clear' : 'unclear',
+            code: '',
+            clarity: 'unclear',
             analyzing: false,
           });
         }
       } catch {
-        // 出错则退化为单张添加
+        // 出问题就退化成单张添加（用原图）
+        const imageData = await readImageFile(file);
         allNew.push({
           id: generateId(),
           frontImage: imageData,
@@ -78,6 +66,7 @@ export function ScanPage() {
 
     setPendingItems((prev) => [...prev, ...allNew]);
     setIsAnalyzing(false);
+    setAnalyzeProgress(null);
     e.target.value = '';
   };
 
@@ -113,15 +102,46 @@ export function ScanPage() {
     let merged = 0;
 
     for (const pi of pendingItems) {
-      const existing = pi.code
-        ? items.find((it) => it.code.trim().toLowerCase() === pi.code.trim().toLowerCase())
-        : undefined;
+      const code = pi.code.trim();
+      const existing = code ? items.find((it) => it.code.trim().toLowerCase() === code.toLowerCase()) : undefined;
 
       if (existing) {
-        // 已存在：补缺失面
-        addItem({ ...existing });
+        // 代码已存在 → 补缺失的面
+        const frontImg = existing.images.find((im) => im.side === 'front');
+        const backImg = existing.images.find((im) => im.side === 'back');
+        // 如果已有正面，把新图当成反面；如果已有反面，新图当正面；都没有则两面都添加
+        if (pi.frontImage && (!frontImg || !frontImg.imageData)) {
+          setItemImage(existing.id, {
+            id: generateId(),
+            imageData: pi.frontImage,
+            side: 'front',
+            autoDetected: false,
+          });
+        } else if (pi.frontImage && (!backImg || !backImg.imageData)) {
+          setItemImage(existing.id, {
+            id: generateId(),
+            imageData: pi.frontImage,
+            side: 'back',
+            autoDetected: false,
+          });
+        }
+        if (pi.backImage && (!backImg || !backImg.imageData)) {
+          setItemImage(existing.id, {
+            id: generateId(),
+            imageData: pi.backImage,
+            side: 'back',
+            autoDetected: false,
+          });
+        }
+        // 更新清晰度和收藏状态
+        if (pi.clarity === 'clear') {
+          useAppStore.getState().updateItem(existing.id, { clarity: 'clear', owned: true });
+        } else {
+          useAppStore.getState().updateItem(existing.id, { owned: true });
+        }
         merged++;
       } else {
+        // 新建
         const front: ItemImage = pi.frontImage
           ? { id: generateId(), imageData: pi.frontImage, side: 'front', autoDetected: true }
           : { id: generateId(), imageData: null, side: 'front' };
@@ -133,7 +153,7 @@ export function ScanPage() {
           id: generateId(),
           type: selectedType,
           name: '',
-          code: pi.code,
+          code,
           images: [front, back],
           clarity: pi.clarity,
           owned: true,
@@ -145,7 +165,7 @@ export function ScanPage() {
     }
 
     if (added > 0 || merged > 0) {
-      alert(`已保存！新增 ${added} 个到图鉴${merged > 0 ? `，重复识别 ${merged} 个` : ''}`);
+      alert(`已保存！新增 ${added} 个到图鉴${merged > 0 ? `，并合并了 ${merged} 个已有物品的正反面` : ''}`);
     }
     setPendingItems([]);
   };
@@ -161,7 +181,7 @@ export function ScanPage() {
           <Sparkles size={24} />
           扫描识别
         </h1>
-        <p>上传整面棱石照片，自动切割并识别代码</p>
+        <p>上传整面棱石照片，自动切割成心形卡片</p>
       </header>
 
       <div className="scan-content">
@@ -201,16 +221,17 @@ export function ScanPage() {
         {isAnalyzing && (
           <div className="processing-overlay inline">
             <div className="processing-spinner small"></div>
-            <p>正在分析图片...</p>
+            <p>正在分析图片 {analyzeProgress ? `${analyzeProgress.current}/${analyzeProgress.total}` : ''}...</p>
+            <p className="small-hint" style={{ marginTop: 4, opacity: 0.7 }}>（自动切割心形位置 + 检测有几个棱石）</p>
           </div>
         )}
 
         {/* 待保存物品列表 */}
-        {pendingItems.length > 0 && (
+        {pendingItems.length > 0 && !isAnalyzing && (
           <>
             <div className="result-summary">
               <Check size={16} />
-              <span>已识别 {pendingItems.length} 个物品，确认后保存到图鉴</span>
+              <span>检测到 {pendingItems.length} 个物品，输入代码后保存到图鉴</span>
             </div>
 
             <div className="pending-list">
@@ -223,19 +244,17 @@ export function ScanPage() {
                   </div>
 
                   <div className="pending-card-body">
-                    {/* 图片区：显示翻转卡片 */}
                     <div className="scan-heart-preview">
                       <FlipCard item={pi} />
                     </div>
 
-                    {/* 代码输入区 */}
                     <div className="pending-form">
                       <label className="form-label">代码（如 11-045）</label>
                       <input
                         type="text"
                         className="form-input"
                         value={pi.code}
-                        placeholder="系统没识别到请手动输入"
+                        placeholder="输入代码，系统用来查重合并"
                         onChange={(e) => handleUpdateItem(pi.id, { code: e.target.value })}
                       />
                       <label className="form-label">清晰度</label>
@@ -283,8 +302,8 @@ export function ScanPage() {
           <div className="empty-state scan-empty">
             <Sparkles size={56} className="empty-icon" />
             <h2>还没有上传图片</h2>
-            <p>上传整面棱石的照片，系统会自动切割出每一个。</p>
-            <p className="small-hint">（也可以上传单个棱石的正反面）</p>
+            <p>上传整面棱石的照片，系统会自动切割出每一个心形。</p>
+            <p className="small-hint">（也可以上传单个棱石的正反面，系统会当成 1 个物品）</p>
           </div>
         )}
       </div>
@@ -296,7 +315,6 @@ function FlipCard({ item }: { item: PendingItem }) {
   const [flipped, setFlipped] = useState(false);
   const front = item.frontImage;
   const back = item.backImage;
-  const current = flipped ? back : front;
 
   return (
     <div className="flip-card-wrapper" onClick={() => setFlipped(!flipped)}>
@@ -324,3 +342,4 @@ function FlipCard({ item }: { item: PendingItem }) {
     </div>
   );
 }
+
