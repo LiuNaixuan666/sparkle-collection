@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { CollectionItem, GalleryItem, ViewType } from '../types';
+import { CollectionItem, GalleryItem, ViewType, ItemImage } from '../types';
 
 interface AppState {
   currentView: ViewType;
@@ -11,7 +11,9 @@ interface AppState {
 
   setCurrentView: (view: ViewType) => void;
   addToCollection: (item: CollectionItem) => void;
+  addImageToItem: (itemId: string, image: ItemImage) => void;
   removeFromCollection: (id: string) => void;
+  swapItemImageSide: (itemId: string, imageId: string) => void;
   setGallery: (items: GalleryItem[]) => void;
   addToGallery: (item: GalleryItem) => void;
   setLoading: (loading: boolean) => void;
@@ -36,9 +38,34 @@ export const useAppStore = create<AppState>()(
           collection: [...state.collection, item],
         })),
 
+      addImageToItem: (itemId, image) =>
+        set((state) => ({
+          collection: state.collection.map((item) =>
+            item.id === itemId
+              ? { ...item, images: [...item.images, image] }
+              : item
+          ),
+        })),
+
       removeFromCollection: (id) =>
         set((state) => ({
           collection: state.collection.filter((item) => item.id !== id),
+        })),
+
+      swapItemImageSide: (itemId, imageId) =>
+        set((state) => ({
+          collection: state.collection.map((item) =>
+            item.id === itemId
+              ? {
+                  ...item,
+                  images: item.images.map((img) =>
+                    img.id === imageId
+                      ? { ...img, side: img.side === 'front' ? 'back' : 'front', autoDetected: false }
+                      : img
+                  ),
+                }
+              : item
+          ),
         })),
 
       setGallery: (items) => set({ gallery: items }),

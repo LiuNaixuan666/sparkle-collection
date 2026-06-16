@@ -1,10 +1,17 @@
 export type ItemType = 'prism' | 'card';
 
+export interface ItemImage {
+  id: string;
+  imageData: string;
+  side: 'front' | 'back';
+  autoDetected?: boolean;
+}
+
 export interface CollectionItem {
   id: string;
   type: ItemType;
   name: string;
-  imageData: string;
+  images: ItemImage[];
   dateAdded: number;
 }
 
