@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BottomNav } from './components/BottomNav';
 import { HomePage } from './pages/HomePage';
 import { CameraPage } from './pages/CameraPage';
+import { ScanPage } from './pages/ScanPage';
 import { CollectionPage } from './pages/CollectionPage';
 import { GalleryPage } from './pages/GalleryPage';
 import { useAppStore } from './store/useAppStore';
@@ -23,6 +24,8 @@ function App() {
         return <HomePage />;
       case 'camera':
         return <CameraPage />;
+      case 'scan':
+        return <ScanPage />;
       case 'collection':
         return <CollectionPage />;
       case 'gallery':

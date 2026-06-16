@@ -23,15 +23,23 @@ export interface GalleryItem {
   description: string;
   rarity: string;
   imageUrl?: string;
+  dateAdded: number;
+  source?: 'gallery' | 'wished'; // gallery = user uploaded reference, wished = they want this
 }
 
-export interface RecognitionResult {
-  success: boolean;
-  message: string;
-  predictions?: Array<{
-    className: string;
-    probability: number;
-  }>;
+export interface ExtractedItem {
+  id: string;
+  imageData: string;
+  originalIndex: number;
+  gridPosition?: { row: number; col: number };
 }
 
-export type ViewType = 'home' | 'camera' | 'collection' | 'gallery';
+export interface MatchResult {
+  extractedItem: ExtractedItem;
+  matchedCollectionItem: CollectionItem | null;
+  matchedGalleryItem: GalleryItem | null;
+  status: 'owned' | 'in_gallery' | 'new';
+  confidence: number;
+}
+
+export type ViewType = 'home' | 'camera' | 'collection' | 'gallery' | 'scan';

@@ -40,6 +40,8 @@ export function GalleryPage() {
       category,
       description,
       rarity,
+      dateAdded: Date.now(),
+      source: 'gallery',
     });
   };
 
