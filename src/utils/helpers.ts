@@ -342,68 +342,54 @@ function countDigitGaps(colSums: number[], threshold: number): number {
 /**
  * 从一张大图中自动检测并切割出多个棱石/卡片
  * 
- * 核心策略（基于你的真实照片改进）：
- * 1. 用整图颜色直方图 → 找到出现频率最高的颜色 = 背景色
- *    （解决：米色布料/白色布料都是大面积均匀色）
- * 2. 三信号判断"这像素是不是内容"：
- *    a) 颜色与背景的差异（彩色棱石和米色/白色背景有明显色差）
- *    b) 饱和度（棱石内部有彩色印刷，饱和度远高于背景）
- *    c) 局部方差（棱石有印刷图案/银色边，周围颜色变化大）
- * 3. 连通域分析（BFS）→ 找到每块"内容"区域
- * 4. 形状过滤 → 只保留近似方形/圆形的区域（心形宽高比 ≈ 1:1）
+ * 多级检测策略（针对真实照片改进：白色/米色背景的场景）
+ *  - Level 1 - 先用严格阈值检测（色差 > 40）→ 找明显的彩色物体
+ *  - Level 2 - 如果找到的太少，用更宽松阈值重试
+ *  - Level 3 - 如果还是太少，用更宽松纹理检测
  */
 export async function autoSplitHeartShapes(imageData: string): Promise<string[]> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      // Step 1: 准备画布，缩小处理尺寸以提升速度
+      // Step 1: 准备画布
       const maxDim = 1200;
       let w = img.width;
       let h = img.height;
       const scale = Math.min(1, maxDim / Math.max(w, h));
       w = Math.round(w * scale);
       h = Math.round(h * scale);
-
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve([imageData]);
-        return;
-      }
+      if (!ctx) { resolve([imageData]); return; }
       ctx.drawImage(img, 0, 0, w, h);
       const imageDataObj = ctx.getImageData(0, 0, w, h);
       const data = imageDataObj.data;
+      const totalPixels = w * h;
 
-      // ===== Step 2: 用颜色直方图找背景色 =====
-      // 把整张图的每个像素按 32 级颜色分桶（R/32, G/32, B/32）
-      // 出现最多的颜色桶 = 背景色
+      // ===== Step 2: 找背景色（从边缘区域采样）=====
       const bins: Map<string, { count: number; rSum: number; gSum: number; bSum: number }> = new Map();
-      const sampleStep = 3; // 每隔2个像素采样一次，加快速度
-      let totalSampled = 0;
-
-      for (let y = 0; y < h; y += sampleStep) {
-        for (let x = 0; x < w; x += sampleStep) {
-          const i = (y * w + x) * 4;
-          const r = data[i], g = data[i + 1], b = data[i + 2];
-          const key = `${r >> 5}-${g >> 5}-${b >> 5}`; // 32级分桶（除以32取整）
-          let bin = bins.get(key);
-          if (!bin) {
-            bin = { count: 0, rSum: 0, gSum: 0, bSum: 0 };
-            bins.set(key, bin);
+      const edgeBins: [number, number, number, number][] = [
+        [0, 0, Math.min(80, w), Math.min(80, h)],
+        [w - Math.min(80, w), 0, Math.min(80, w), Math.min(80, h)],
+        [0, h - Math.min(80, h), Math.min(80, w), Math.min(80, h)],
+        [w - Math.min(80, w), h - Math.min(80, h), Math.min(80, w), Math.min(80, h)],
+        [Math.floor(w / 2) - 40, 0, 80, 60],
+      ];
+      for (const [rx, ry, rw, rh] of edgeBins) {
+        for (let y = ry; y < Math.min(h, ry + rh); y += 3) {
+          for (let x = rx; x < Math.min(w, rx + rw); x += 3) {
+            const i = (y * w + x) * 4;
+            const r = data[i], g = data[i + 1], b = data[i + 2];
+            const key = `${r >> 5}-${g >> 5}-${b >> 5}`;
+            let bin = bins.get(key);
+            if (!bin) { bin = { count: 0, rSum: 0, gSum: 0, bSum: 0 }; bins.set(key, bin); }
+            bin.count++; bin.rSum += r; bin.gSum += g; bin.bSum += b;
           }
-          bin.count++;
-          bin.rSum += r;
-          bin.gSum += g;
-          bin.bSum += b;
-          totalSampled++;
         }
       }
-
-      // 找到出现频率最高的颜色桶 → 取它的平均RGB作为背景色
-      let maxCount = 0;
-      let bgR = 200, bgG = 200, bgB = 200; // 默认白色
+      let maxCount = 0, bgR = 230, bgG = 230, bgB = 230;
       for (const bin of bins.values()) {
         if (bin.count > maxCount) {
           maxCount = bin.count;
@@ -413,208 +399,162 @@ export async function autoSplitHeartShapes(imageData: string): Promise<string[]>
         }
       }
 
-      // 背景色的饱和度（如果背景本身是彩色的比如粉色盒子，就不能只用饱和度判断）
-      const bgSat = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
-      const bgBright = (bgR + bgG + bgB) / 3;
-
-      // ===== Step 3: 像素级三信号判断 → 前景/背景 =====
-      const fg: Uint8Array = new Uint8Array(w * h);
-
-      // 先计算局部方差（每个像素和邻居的颜色差异，用3x3窗口）
-      // 这一步能抓到银色边缘（和背景颜色像但边缘很明显）
-      const variance: Float32Array = new Float32Array(w * h);
-      for (let y = 1; y < h - 1; y++) {
-        for (let x = 1; x < w - 1; x++) {
-          const i = (y * w + x) * 4;
-          const r = data[i], g = data[i + 1], b = data[i + 2];
-          let sumDiff = 0;
-          let cnt = 0;
-          for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              if (dx === 0 && dy === 0) continue;
-              const ni = ((y + dy) * w + (x + dx)) * 4;
-              const dr = r - data[ni];
-              const dg = g - data[ni + 1];
-              const dbb = b - data[ni + 2];
-              sumDiff += Math.sqrt(dr * dr + dg * dg + dbb * dbb);
-              cnt++;
-            }
-          }
-          variance[y * w + x] = sumDiff / cnt;
-        }
-      }
-
-      // 动态阈值：背景越亮，色差阈值越松；背景越彩色，饱和度阈值越高
-      const colorDiffThreshold = Math.max(18, bgBright * 0.08); // 至少18
-      const saturationThreshold = Math.max(20, bgSat + 15); // 比背景饱和度高出15
-      const varianceThreshold = 15; // 局部颜色变化超过这个值认为是"有内容"
-
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const i = (y * w + x) * 4;
-          const r = data[i], g = data[i + 1], b = data[i + 2];
-          const brightness = (r + g + b) / 3;
-          const saturation = Math.max(r, g, b) - Math.min(r, g, b);
-
-          // 色差：和背景色的欧几里得距离
-          const dr = r - bgR, dg = g - bgG, db = b - bgB;
-          const colorDiff = Math.sqrt(dr * dr + dg * dg + db * db);
-
-          // 三个信号任一满足：标记为前景
-          const sig1 = colorDiff > colorDiffThreshold;  // 颜色不同
-          const sig2 = saturation > saturationThreshold; // 颜色够鲜艳
-          const sig3 = variance[y * w + x] > varianceThreshold; // 有纹理/边缘
-
-          if (sig1 || sig2 || sig3) {
-            fg[y * w + x] = 1;
-          }
-        }
-      }
-
-      // ===== Step 4: 轻度"膨胀"操作 —— 把前景区域扩大一像素 =====
-      // 解决：银色边缘被背景分割导致的断裂
-      const fg2: Uint8Array = new Uint8Array(w * h);
-      for (let y = 1; y < h - 1; y++) {
-        for (let x = 1; x < w - 1; x++) {
-          if (fg[y * w + x] === 1) {
-            fg2[y * w + x] = 1;
-            continue;
-          }
-          // 如果邻居有3个以上是前景，把这个像素也当成前景（填充裂缝）
-          let ngCount = 0;
-          for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              if (dx === 0 && dy === 0) continue;
-              if (fg[(y + dy) * w + (x + dx)] === 1) ngCount++;
-            }
-          }
-          if (ngCount >= 3) fg2[y * w + x] = 1;
-        }
-      }
-
-      // ===== Step 5: 像素级连通域分析（BFS） =====
-      const visited = new Uint8Array(w * h);
-      const regions: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number }[] = [];
-      const dx8 = [1, -1, 0, 0, 1, 1, -1, -1];
-      const dy8 = [0, 0, 1, -1, 1, -1, 1, -1];
-      const queue: number[] = [];
-
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const idx = y * w + x;
-          if (visited[idx] || fg2[idx] === 0) continue;
-
-          queue.length = 0;
-          queue.push(idx);
-          visited[idx] = 1;
-          let minX = x, maxX = x, minY = y, maxY = y, area = 0;
-          let sumX = 0, sumY = 0;
-
-          while (queue.length > 0) {
-            const cur = queue.pop()!;
-            const cy = Math.floor(cur / w);
-            const cx = cur - cy * w;
-            area++;
-            sumX += cx;
-            sumY += cy;
-            if (cx < minX) minX = cx;
-            if (cx > maxX) maxX = cx;
-            if (cy < minY) minY = cy;
-            if (cy > maxY) maxY = cy;
-
-            for (let k = 0; k < 8; k++) {
-              const nx = cx + dx8[k];
-              const ny = cy + dy8[k];
-              if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-              const ni = ny * w + nx;
-              if (!visited[ni] && fg2[ni] === 1) {
-                visited[ni] = 1;
-                queue.push(ni);
+      // ===== Step 3: 多次检测用的函数 =====
+      function detectOnce(
+        colorDiffThreshold: number,
+        varianceThreshold: number,
+        saturationThreshold: number,
+        maxAreaRatio: number,
+      ): { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] {
+        // 计算局部方差
+        const variance: Float32Array = new Float32Array(totalPixels);
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const i = (y * w + x) * 4;
+            const r = data[i], g = data[i + 1], b = data[i + 2];
+            let sumDiff = 0;
+            let cnt = 0;
+            for (let dy2 = -1; dy2 <= 1; dy2++) {
+              for (let dx2 = -1; dx2 <= 1; dx2++) {
+                if (dx2 === 0 && dy2 === 0) continue;
+                const ni = ((y + dy2) * w + (x + dx2)) * 4;
+                const dr = r - data[ni], dg = g - data[ni + 1], db = b - data[ni + 2];
+                sumDiff += Math.sqrt(dr * dr + dg * dg + db * db);
+                cnt++;
               }
             }
+            variance[y * w + x] = sumDiff / cnt;
           }
-          regions.push({ x0: minX, y0: minY, x1: maxX, y1: maxY, area, cx: sumX / area, cy: sumY / area });
         }
-      }
 
-      // ===== Step 6: 形状+尺寸过滤 =====
-      const totalPixels = w * h;
-      // 最小面积：图像的0.05%（很小就留），但至少200像素
-      const minArea = Math.max(150, totalPixels * 0.0005);
-      // 最大面积：图像的20%（允许较大的物体）
-      const maxArea = totalPixels * 0.20;
+        // 前景标记
+        const fg: Uint8Array = new Uint8Array(totalPixels);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            const r = data[i], g = data[i + 1], b = data[i + 2];
+            const saturation = Math.max(r, g, b) - Math.min(r, g, b);
+            const dr = r - bgR, dg = g - bgG, db = b - bgB;
+            const colorDiff = Math.sqrt(dr * dr + dg * dg + db * db);
+            if (colorDiff > colorDiffThreshold || saturation > saturationThreshold || variance[y * w + x] > varianceThreshold) {
+              fg[y * w + x] = 1;
+            }
+          }
+        }
 
-      // 先收集所有候选区域，做尺寸+形状过滤
-      const validRegions = regions
-        .filter((r) => {
+        // 轻度膨胀（填充边缘断裂）
+        const fg2: Uint8Array = new Uint8Array(totalPixels);
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            if (fg[y * w + x] === 1) { fg2[y * w + x] = 1; continue; }
+            let ngCount = 0;
+            for (let dy2 = -1; dy2 <= 1; dy2++)
+              for (let dx2 = -1; dx2 <= 1; dx2++) {
+                if (dx2 === 0 && dy2 === 0) continue;
+                if (fg[(y + dy2) * w + (x + dx2)] === 1) ngCount++;
+              }
+            if (ngCount >= 4) fg2[y * w + x] = 1;
+          }
+        }
+
+        // 连通域（BFS）
+        const visited = new Uint8Array(totalPixels);
+        const regions: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] = [];
+        const dx8 = [1, -1, 0, 0, 1, 1, -1, -1];
+        const dy8 = [0, 0, 1, -1, 1, -1, 1, -1];
+        const queue: number[] = [];
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const idx = y * w + x;
+            if (visited[idx] || fg2[idx] === 0) continue;
+            queue.length = 0; queue.push(idx); visited[idx] = 1;
+            let minX = x, maxX = x, minY = y, maxY = y, area = 0, sumX = 0, sumY = 0;
+            while (queue.length > 0) {
+              const cur = queue.pop()!;
+              const cy3 = Math.floor(cur / w);
+              const cx3 = cur - cy3 * w;
+              area++; sumX += cx3; sumY += cy3;
+              if (cx3 < minX) minX = cx3;
+              if (cx3 > maxX) maxX = cx3;
+              if (cy3 < minY) minY = cy3;
+              if (cy3 > maxY) maxY = cy3;
+              for (let k = 0; k < 8; k++) {
+                const nx = cx3 + dx8[k]; const ny = cy3 + dy8[k];
+                if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                const ni = ny * w + nx;
+                if (!visited[ni] && fg2[ni] === 1) { visited[ni] = 1; queue.push(ni); }
+              }
+            }
+            regions.push({ x0: minX, y0: minY, x1: maxX, y1: maxY, area, cx: sumX / area, cy: sumY / area });
+          }
+        }
+
+        // 过滤尺寸+形状
+        const minArea = Math.max(200, totalPixels * 0.0008);
+        const maxArea = totalPixels * maxAreaRatio;
+        return regions.filter((r) => {
           if (r.area < minArea || r.area > maxArea) return false;
-          // 宽高比：心形大约是 1:1（宽度略大于高度）
           const rw = r.x1 - r.x0;
           const rh = r.y1 - r.y0;
           if (rw === 0 || rh === 0) return false;
           const aspect = rw / rh;
-          // 心形/圆形：0.5 ~ 2.0 之间
-          if (aspect < 0.5 || aspect > 2.0) return false;
-          // 填充率：实际面积 / 包围盒面积，心形大约 60-80%
+          if (aspect < 0.4 || aspect > 2.5) return false;
           const fillRatio = r.area / (rw * rh);
-          // 太稀疏的（<20%）可能是噪点集群，太满的（>95%）可能是方块物体
-          if (fillRatio < 0.15 || fillRatio > 0.98) return false;
+          if (fillRatio < 0.10 || fillRatio > 0.98) return false;
           return true;
         });
+      }
 
-      // 如果找到多个区域，按"从上到下，从左到右"排序
-      validRegions.sort((a, b) => {
-        const rowDiffA = a.cy;
-        const rowDiffB = b.cy;
-        // 如果 Y 坐标差别超过区域高度的一半，认为是不同行
-        const hDiff = Math.max(a.y1 - a.y0, b.y1 - b.y0) * 0.5;
-        if (Math.abs(rowDiffA - rowDiffB) > hDiff) {
-          return rowDiffA - rowDiffB;
-        }
+      // ===== Step 4: 三级检测，选最多的一次 =====
+      // 先用较严格参数（能区分靠得很近的物体）
+      let bestRegions = detectOnce(40, 20, 25, 0.12);
+      // 太少就用中等阈值
+      if (bestRegions.length < 3) {
+        const r2 = detectOnce(28, 12, 18, 0.15);
+        if (r2.length > bestRegions.length) bestRegions = r2;
+      }
+      // 还太少就用更宽松阈值
+      if (bestRegions.length < 3) {
+        const r3 = detectOnce(18, 8, 10, 0.20);
+        if (r3.length > bestRegions.length) bestRegions = r3;
+      }
+
+      // 检测到 0-1 个：认为是"单个物品"，返回整个原图
+      if (bestRegions.length <= 1) {
+        resolve([imageData]);
+        return;
+      }
+
+      // 排序：从上到下，从左到右
+      bestRegions.sort((a, b) => {
+        const rw = Math.max(a.y1 - a.y0, b.y1 - b.y0);
+        if (Math.abs(a.cy - b.cy) > rw * 0.6) return a.cy - b.cy;
         return a.cx - b.cx;
       });
 
-      // 如果一个区域都没检测到，返回整张图
-      if (validRegions.length === 0) {
-        resolve([imageData]);
-        return;
-      }
-
-      // ===== Step 7: 对每个连通域裁剪 =====
-      const outCanvas = document.createElement('canvas');
-      const outCtx = outCanvas.getContext('2d');
-      if (!outCtx) {
-        resolve([imageData]);
-        return;
-      }
-
+      // 裁剪每个区域
       const crops: string[] = [];
       const scaleX = img.width / w;
       const scaleY = img.height / h;
-
-      for (const r of validRegions) {
+      const outCanvas = document.createElement('canvas');
+      const outCtx = outCanvas.getContext('2d');
+      if (!outCtx) { resolve([imageData]); return; }
+      for (const r of bestRegions) {
         const regionW = r.x1 - r.x0;
         const regionH = r.y1 - r.y0;
-        // padding: 15% 额外空间，确保心形边缘完整
-        const padX = Math.max(12, Math.floor(regionW * 0.15));
-        const padY = Math.max(12, Math.floor(regionH * 0.15));
+        const padX = Math.max(15, Math.floor(regionW * 0.25));
+        const padY = Math.max(15, Math.floor(regionH * 0.25));
         const x0 = Math.max(0, r.x0 - padX);
         const y0 = Math.max(0, r.y0 - padY);
         const x1 = Math.min(w, r.x1 + padX);
         const y1 = Math.min(h, r.y1 + padY);
         const cropW = x1 - x0;
         const cropH = y1 - y0;
-
         outCanvas.width = cropW;
         outCanvas.height = cropH;
-        outCtx.drawImage(
-          img,
-          x0 * scaleX, y0 * scaleY, cropW * scaleX, cropH * scaleY,
-          0, 0, cropW, cropH
-        );
+        outCtx.drawImage(img, x0 * scaleX, y0 * scaleY, cropW * scaleX, cropH * scaleY, 0, 0, cropW, cropH);
         crops.push(outCanvas.toDataURL('image/png'));
       }
-
       resolve(crops);
     };
     img.onerror = () => resolve([imageData]);
