@@ -210,114 +210,114 @@ export async function recognizePrismCode(imageData: string): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      // 只分析图片下半部分（代码通常在那里）
-      const targetW = 400;
+      // 用较低分辨率快速分析：查找底部的 "数字-数字" 模式
+      const targetW = 300;
       const ratio = img.height / img.width;
       const targetH = Math.round(targetW * ratio);
       const canvas = document.createElement('canvas');
       canvas.width = targetW;
       canvas.height = targetH;
       const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve('');
-        return;
-      }
+      if (!ctx) { resolve(''); return; }
       ctx.drawImage(img, 0, 0, targetW, targetH);
-      const halfH = Math.floor(targetH * 0.5);
-      const imgData = ctx.getImageData(0, halfH, targetW, halfH);
+      // 只分析下 1/3 区域（代码通常在底部）
+      const bottomY = Math.floor(targetH * 0.65);
+      const cropH = targetH - bottomY;
+      const imgData = ctx.getImageData(0, bottomY, targetW, cropH);
 
-      // 二值化：深色像素为前景（文字）
-      const binary: boolean[] = [];
       const w = imgData.width;
       const h = imgData.height;
-      for (let i = 0; i < imgData.data.length; i += 4) {
-        const r = imgData.data[i], g = imgData.data[i + 1], b = imgData.data[i + 2];
-        const brightness = (r + g + b) / 3;
-        binary.push(brightness < 128);
+      const data = imgData.data;
+
+      // 二值化（统计整体亮度阈值，自适应）
+      let totalBright = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        totalBright += (data[i] + data[i + 1] + data[i + 2]) / 3;
+      }
+      const avgBright = totalBright / (w * h);
+      const threshold = avgBright < 128 ? 140 : 100; // 自适应阈值
+      // 判断是深色背景还是浅色背景：文字是深色/浅色
+      const textIsDark = avgBright > 128; // 浅色背景 → 文字深色
+
+      const binary: boolean[] = [];
+      for (let i = 0; i < data.length; i += 4) {
+        const brightness = (data[i] + data[i + 1] + data[i + 2]) / 3;
+        if (textIsDark) binary.push(brightness < threshold); // 找深色
+        else binary.push(brightness > threshold); // 找浅色
       }
 
-      // 投影：找有文字的行（水平投影）
+      // 水平投影：找文字行
       const rowSums: number[] = [];
       for (let y = 0; y < h; y++) {
         let count = 0;
-        for (let x = 0; x < w; x++) {
-          if (binary[y * w + x]) count++;
-        }
+        for (let x = 0; x < w; x++) if (binary[y * w + x]) count++;
         rowSums.push(count);
       }
+      const maxRow = Math.max(...rowSums);
+      if (maxRow < w * 0.08) { resolve(''); return; } // 没显著文字
 
-      // 找有密集前景像素的行（有文字的行）
-      const topRows: number[] = [];
+      // 找最密集的一条文本行
+      const textRowThreshold = maxRow * 0.35;
+      let bestRowStart = -1, bestRowEnd = -1, bestLen = 0;
+      let curStart = -1;
       for (let y = 0; y < h; y++) {
-        if (rowSums[y] > w * 0.05) topRows.push(y);
-      }
-      if (topRows.length < 5) {
-        resolve('');
-        return;
-      }
-
-      // 在有文字的行里做列投影，找 "-" 模式（细的空白分隔左右）
-      const colSums: number[] = [];
-      const textStart = Math.min(...topRows);
-      const textEnd = Math.max(...topRows);
-      for (let x = 0; x < w; x++) {
-        let count = 0;
-        for (let y = textStart; y <= textEnd; y++) {
-          if (binary[y * w + x]) count++;
-        }
-        colSums.push(count);
-      }
-
-      // 检测连字符模式（数字-数字）
-      // 简化思路：在列投影中找 "宽-窄-宽" 的模式
-      // 窄的地方是横杠（"-"）或字间距
-      // 宽的地方是数字
-      const threshold = (textEnd - textStart) * 0.15; // 像素密度阈值
-      const digitWidth = Math.max(10, (textEnd - textStart) * 0.6);
-      let candidate: string | null = null;
-
-      // 在列投影中查找可能的 "-" 位置（一个窄像素高密区，宽度 < digitWidth/2）
-      for (let x = Math.floor(digitWidth); x < w - Math.floor(digitWidth); x++) {
-        if (colSums[x] > threshold) {
-          // 检查这是不是一个狭窄的高密区（可能是"-"）
-          let left = x;
-          while (left > 0 && colSums[left] > threshold * 0.3) left--;
-          let right = x;
-          while (right < w - 1 && colSums[right] > threshold * 0.3) right++;
-          const dashWidth = right - left;
-
-          // 连字符应该比较窄（但也不窄到一个像素）
-          if (dashWidth >= 3 && dashWidth <= digitWidth * 0.5) {
-            // 检查左边和右边有没有数字（宽高密区）
-            const leftHasDense = colSums.slice(Math.max(0, left - Math.floor(digitWidth * 2)), left).some((v) => v > threshold);
-            const rightHasDense = colSums.slice(right, Math.min(w, right + Math.floor(digitWidth * 3))).some((v) => v > threshold);
-
-            if (leftHasDense && rightHasDense) {
-              // 找到了一个潜在的 "数字-数字" 模式
-              // 估算左右数字数量
-              const leftStart = Math.max(0, left - Math.floor(digitWidth * 2.5));
-              const rightEnd = Math.min(w, right + Math.floor(digitWidth * 3.5));
-
-              // 在候选区域内尝试提取：左数N位 + "-" + 右数N位
-              // 简化为：估算连字符位置后的格式
-              candidate = `XX-XXX`; // 无法完全 OCR，但我们知道存在代码模式
-
-              // 尝试通过列投影更精细地计数
-              const leftRange = colSums.slice(leftStart, left);
-              const rightRange = colSums.slice(right, rightEnd);
-              const leftDigits = countDigitGaps(leftRange, threshold);
-              const rightDigits = countDigitGaps(rightRange, threshold);
-
-              if (leftDigits >= 1 && rightDigits >= 1) {
-                candidate = `${'?'.repeat(Math.min(3, leftDigits))}-${'?'.repeat(Math.min(4, rightDigits))}`;
-              }
-              break;
-            }
+        if (rowSums[y] > textRowThreshold) {
+          if (curStart === -1) curStart = y;
+        } else {
+          if (curStart !== -1) {
+            const len = y - curStart;
+            if (len > bestLen) { bestLen = len; bestRowStart = curStart; bestRowEnd = y; }
+            curStart = -1;
           }
         }
       }
+      if (curStart !== -1) {
+        const len = h - curStart;
+        if (len > bestLen) { bestLen = len; bestRowStart = curStart; bestRowEnd = h; }
+      }
+      if (bestRowStart === -1) { resolve(''); return; }
 
-      resolve(candidate || '');
+      // 在该文本行做列投影，找连字符 "-" 模式（细而密的竖带）
+      const colSums: number[] = [];
+      for (let x = 0; x < w; x++) {
+        let count = 0;
+        for (let y = bestRowStart; y < bestRowEnd; y++) if (binary[y * w + x]) count++;
+        colSums.push(count);
+      }
+
+      const rowH = bestRowEnd - bestRowStart;
+      const colThresh = rowH * 0.2;
+      // 找连续高密度段（字符/连字符）
+      const segments: { start: number; end: number; height: number }[] = [];
+      for (let x = 0; x < w; x++) {
+        if (colSums[x] > colThresh) {
+          let end = x;
+          while (end < w && colSums[end] > colThresh * 0.4) end++;
+          // 段高度：该段内的最大列密度
+          let segMax = 0;
+          for (let i = x; i < end; i++) if (colSums[i] > segMax) segMax = colSums[i];
+          segments.push({ start: x, end, height: segMax });
+          x = end;
+        }
+      }
+
+      // 找横杠：宽度约为其他字符的 30%~70% 的狭窄段
+      const avgWidth = segments.reduce((s, seg) => s + (seg.end - seg.start), 0) / Math.max(1, segments.length);
+      for (const seg of segments) {
+        const segW = seg.end - seg.start;
+        const ratioSeg = segW / Math.max(1, avgWidth);
+        if (ratioSeg >= 0.2 && ratioSeg <= 0.8 && segW >= 3 && segW <= rowH * 0.8) {
+          // 找到疑似横杠的片段，估算左右数字数
+          const leftSegs = segments.filter((s) => s.end < seg.start && s.end - s.start > segW * 0.5);
+          const rightSegs = segments.filter((s) => s.start > seg.end && s.end - s.start > segW * 0.5);
+          if (leftSegs.length >= 1 && rightSegs.length >= 1) {
+            // 返回简单模式提示，不做OCR
+            resolve(`${'?'.repeat(Math.min(3, leftSegs.length))}-${'?'.repeat(Math.min(4, rightSegs.length))}`);
+            return;
+          }
+        }
+      }
+      resolve('');
     };
     img.onerror = () => resolve('');
     img.src = imageData;
@@ -389,7 +389,8 @@ export async function autoSplitHeartShapes(imageData: string): Promise<string[]>
       bgR /= corners.length; bgG /= corners.length; bgB /= corners.length;
 
       // Step 2: 网格分析 - 把图分成 N×N 小块，标记有"内容"的块
-      const cellSize = Math.max(40, Math.floor(Math.min(w, h) / 15));
+      // 更小的 cell 更容易检测到单个小棱石
+      const cellSize = Math.max(25, Math.floor(Math.min(w, h) / 20));
       const cols = Math.ceil(w / cellSize);
       const rows = Math.ceil(h / cellSize);
       const contentGrid: boolean[][] = [];
@@ -397,7 +398,6 @@ export async function autoSplitHeartShapes(imageData: string): Promise<string[]>
       for (let r = 0; r < rows; r++) {
         contentGrid[r] = [];
         for (let c = 0; c < cols; c++) {
-          // 在这个 cell 的中心区域采样
           const cx0 = c * cellSize;
           const cy0 = r * cellSize;
           const cx1 = Math.min(w, cx0 + cellSize);
@@ -405,29 +405,28 @@ export async function autoSplitHeartShapes(imageData: string): Promise<string[]>
 
           let contentPixels = 0;
           let totalPixels = 0;
-          const sampleStep = 4; // 采样步长，加速
+          const sampleStep = 3;
 
           for (let y = cy0; y < cy1; y += sampleStep) {
             for (let x = cx0; x < cx1; x += sampleStep) {
               const i = (y * w + x) * 4;
               const r2 = data[i], g = data[i + 1], b = data[i + 2];
-              // 与背景色的差
               const diff = Math.sqrt(
                 (r2 - bgR) * (r2 - bgR) +
                 (g - bgG) * (g - bgG) +
                 (b - bgB) * (b - bgB)
               );
-              if (diff > 45) contentPixels++;
+              if (diff > 30) contentPixels++; // 降低阈值：比背景色差30就算内容
               totalPixels++;
             }
           }
 
           const ratio = totalPixels > 0 ? contentPixels / totalPixels : 0;
-          contentGrid[r][c] = ratio > 0.15; // 15% 以上的像素与背景不同 → 有内容
+          contentGrid[r][c] = ratio > 0.08; // 降低阈值：有8%像素不同就算有内容
         }
       }
 
-      // Step 3: 连通域分析（在 grid 层面做 BFS）
+      // Step 3: 连通域分析
       const visited: boolean[][] = [];
       for (let r = 0; r < rows; r++) visited[r] = [];
       const regions: { minR: number; maxR: number; minC: number; maxC: number; cells: number }[] = [];
@@ -435,8 +434,6 @@ export async function autoSplitHeartShapes(imageData: string): Promise<string[]>
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           if (visited[r][c] || !contentGrid[r][c]) continue;
-
-          // BFS
           const queue: [number, number][] = [[r, c]];
           let minR = r, maxR = r, minC = c, maxC = c;
           let cells = 0;
@@ -451,27 +448,24 @@ export async function autoSplitHeartShapes(imageData: string): Promise<string[]>
             minC = Math.min(minC, cc); maxC = Math.max(maxC, cc);
             queue.push([cr - 1, cc], [cr + 1, cc], [cr, cc - 1], [cr, cc + 1]);
           }
-
-          if (cells >= 2) { // 过滤掉太小的噪声
-            regions.push({ minR, maxR, minC, maxC, cells });
-          }
+          if (cells >= 1) regions.push({ minR, maxR, minC, maxC, cells }); // 过滤更宽松
         }
       }
 
-      // Step 4: 过滤出合理大小的区域，按从上到下、从左到右排序
-      const minCells = 3;
-      const maxCells = rows * cols * 0.5;
+      // Step 4: 过滤 — 允许更广泛的尺寸（小到 2 cells 都算）
+      // 根据图片尺寸自适应过滤：太小的噪声去掉，太大的整图保留
+      const minCells = 2;
+      const maxCells = rows * cols * 0.9;
       const validRegions = regions
         .filter((rg) => rg.cells >= minCells && rg.cells <= maxCells)
         .sort((a, b) => {
-          // 先按行再按列
           const rowDiff = (a.minR + a.maxR) / 2 - (b.minR + b.maxR) / 2;
           if (Math.abs(rowDiff) > 1.5) return rowDiff;
           return (a.minC + a.maxC) / 2 - (b.minC + b.maxC) / 2;
         });
 
-      // Step 5: 如果没检测到任何区域，返回整张图
-      if (validRegions.length === 0) {
+      // 如果没有检测到区域，或者只检测到1个大区域，返回整张图
+      if (validRegions.length <= 1) {
         resolve([imageData]);
         return;
       }
