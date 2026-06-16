@@ -63,40 +63,32 @@ export const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>
 
     return (
       <div className="image-uploader">
+        <label className="upload-btn primary" htmlFor="file-input">
+          <Upload size={20} />
+          从相册选择
+        </label>
         <input
+          id="file-input"
           ref={fileInputRef}
           type="file"
           accept="image/*"
           onChange={handleFileChange}
-          style={{ display: 'none' }}
+          className="file-input-hidden"
         />
+
+        <label className="upload-btn secondary" htmlFor="camera-input">
+          <Camera size={20} />
+          拍照上传
+        </label>
         <input
+          id="camera-input"
           ref={cameraInputRef}
           type="file"
           accept="image/*"
           capture="environment"
           onChange={handleFileChange}
-          style={{ display: 'none' }}
+          className="file-input-hidden"
         />
-
-        <div className="upload-buttons">
-          <button
-            className="upload-btn primary"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={isLoading}
-          >
-            <Upload size={20} />
-            从相册选择
-          </button>
-          <button
-            className="upload-btn secondary"
-            onClick={() => cameraInputRef.current?.click()}
-            disabled={isLoading}
-          >
-            <Camera size={20} />
-            拍照上传
-          </button>
-        </div>
       </div>
     );
   }
