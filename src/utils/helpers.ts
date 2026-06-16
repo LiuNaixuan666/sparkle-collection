@@ -83,7 +83,6 @@ export function detectClarity(imageData: string): Promise<number> {
         resolve(0.5);
         return;
       }
-      // 以中心区域分析（文字通常在心形底部）
       const cropX = Math.max(0, img.width * 0.1);
       const cropY = Math.max(0, img.height * 0.5);
       const cropW = img.width * 0.8;
@@ -91,23 +90,19 @@ export function detectClarity(imageData: string): Promise<number> {
       ctx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, size, size);
       const data = ctx.getImageData(0, 0, size, size).data;
 
-      // 转为灰度
       const gray: number[] = [];
       for (let i = 0; i < data.length; i += 4) {
         gray.push((data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114) / 255);
       }
 
-      // 计算均值
       let mean = 0;
       for (const v of gray) mean += v;
       mean /= gray.length;
 
-      // 计算方差（边缘越丰富 → 方差越大 → 越清晰）
       let variance = 0;
       for (const v of gray) variance += (v - mean) * (v - mean);
       variance /= gray.length;
 
-      // 归一化到 0~1（经验阈值：方差 0.01 以上算清晰）
       const score = Math.min(1, variance * 50);
       resolve(score);
     };
@@ -122,8 +117,6 @@ export function clarityScoreToStatus(score: number): ClarityStatus {
 
 /**
  * 检测图片的正反面
- * 正面：有角色图、有编号（xx-xxx 格式）
- * 背面：有大字品牌、文字少、色块更单调
  */
 export function detectSide(imageData: string): Promise<ImageSide> {
   return new Promise((resolve) => {
@@ -166,9 +159,7 @@ export function detectSide(imageData: string): Promise<ImageSide> {
       const maxBucket = Math.max(...Object.values(colorBuckets));
       const colorDominance = maxBucket / totalPixels;
 
-      // 正面：边缘丰富、颜色多样
       const frontScore = edgeDensity * 3 + (1 - colorDominance) * 2;
-      // 背面：边缘少、颜色占比高（大片纯色）
       const backScore = colorDominance * 2 + (1 - edgeDensity);
 
       resolve(frontScore >= backScore ? 'front' : 'back');
@@ -178,12 +169,6 @@ export function detectSide(imageData: string): Promise<ImageSide> {
   });
 }
 
-/**
- * 将新上传的图片智能分配到正面或背面
- * - 如果已有正反面都有 → 按检测结果更新
- * - 如果只有正面 → 分配到背面（反之亦然）
- * - 如果都没有 → 检测后分配
- */
 export async function assignSideToImage(
   imageData: string,
   existingImages: ItemImage[]
@@ -195,22 +180,16 @@ export async function assignSideToImage(
   if (!hasFront && !hasBack) return { side: detectedSide, autoDetected: true };
   if (!hasFront) return { side: 'front', autoDetected: true };
   if (!hasBack) return { side: 'back', autoDetected: true };
-  // 两面都有了，按检测结果给（调用方可能决定替换）
   return { side: detectedSide, autoDetected: true };
 }
 
 /**
  * 尝试从图片中识别棱石代码（格式：数字-数字，如 11-045）
- * 使用简化的 OCR 思路：
- * 1. 在图像底部（最可能出现代码的位置）提取高对比度区域
- * 2. 扫描是否存在 "DD-DDD" 这样的数字模式
- * 3. 如果识别不到则返回空字符串
  */
 export async function recognizePrismCode(imageData: string): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      // 用较低分辨率快速分析：查找底部的 "数字-数字" 模式
       const targetW = 300;
       const ratio = img.height / img.width;
       const targetH = Math.round(targetW * ratio);
@@ -220,7 +199,6 @@ export async function recognizePrismCode(imageData: string): Promise<string> {
       const ctx = canvas.getContext('2d');
       if (!ctx) { resolve(''); return; }
       ctx.drawImage(img, 0, 0, targetW, targetH);
-      // 只分析下 1/3 区域（代码通常在底部）
       const bottomY = Math.floor(targetH * 0.65);
       const cropH = targetH - bottomY;
       const imgData = ctx.getImageData(0, bottomY, targetW, cropH);
@@ -229,24 +207,21 @@ export async function recognizePrismCode(imageData: string): Promise<string> {
       const h = imgData.height;
       const data = imgData.data;
 
-      // 二值化（统计整体亮度阈值，自适应）
       let totalBright = 0;
       for (let i = 0; i < data.length; i += 4) {
         totalBright += (data[i] + data[i + 1] + data[i + 2]) / 3;
       }
       const avgBright = totalBright / (w * h);
-      const threshold = avgBright < 128 ? 140 : 100; // 自适应阈值
-      // 判断是深色背景还是浅色背景：文字是深色/浅色
-      const textIsDark = avgBright > 128; // 浅色背景 → 文字深色
+      const threshold = avgBright < 128 ? 140 : 100;
+      const textIsDark = avgBright > 128;
 
       const binary: boolean[] = [];
       for (let i = 0; i < data.length; i += 4) {
         const brightness = (data[i] + data[i + 1] + data[i + 2]) / 3;
-        if (textIsDark) binary.push(brightness < threshold); // 找深色
-        else binary.push(brightness > threshold); // 找浅色
+        if (textIsDark) binary.push(brightness < threshold);
+        else binary.push(brightness > threshold);
       }
 
-      // 水平投影：找文字行
       const rowSums: number[] = [];
       for (let y = 0; y < h; y++) {
         let count = 0;
@@ -254,9 +229,8 @@ export async function recognizePrismCode(imageData: string): Promise<string> {
         rowSums.push(count);
       }
       const maxRow = Math.max(...rowSums);
-      if (maxRow < w * 0.08) { resolve(''); return; } // 没显著文字
+      if (maxRow < w * 0.08) { resolve(''); return; }
 
-      // 找最密集的一条文本行
       const textRowThreshold = maxRow * 0.35;
       let bestRowStart = -1, bestRowEnd = -1, bestLen = 0;
       let curStart = -1;
@@ -277,7 +251,6 @@ export async function recognizePrismCode(imageData: string): Promise<string> {
       }
       if (bestRowStart === -1) { resolve(''); return; }
 
-      // 在该文本行做列投影，找连字符 "-" 模式（细而密的竖带）
       const colSums: number[] = [];
       for (let x = 0; x < w; x++) {
         let count = 0;
@@ -287,13 +260,11 @@ export async function recognizePrismCode(imageData: string): Promise<string> {
 
       const rowH = bestRowEnd - bestRowStart;
       const colThresh = rowH * 0.2;
-      // 找连续高密度段（字符/连字符）
       const segments: { start: number; end: number; height: number }[] = [];
       for (let x = 0; x < w; x++) {
         if (colSums[x] > colThresh) {
           let end = x;
           while (end < w && colSums[end] > colThresh * 0.4) end++;
-          // 段高度：该段内的最大列密度
           let segMax = 0;
           for (let i = x; i < end; i++) if (colSums[i] > segMax) segMax = colSums[i];
           segments.push({ start: x, end, height: segMax });
@@ -301,17 +272,14 @@ export async function recognizePrismCode(imageData: string): Promise<string> {
         }
       }
 
-      // 找横杠：宽度约为其他字符的 30%~70% 的狭窄段
       const avgWidth = segments.reduce((s, seg) => s + (seg.end - seg.start), 0) / Math.max(1, segments.length);
       for (const seg of segments) {
         const segW = seg.end - seg.start;
         const ratioSeg = segW / Math.max(1, avgWidth);
         if (ratioSeg >= 0.2 && ratioSeg <= 0.8 && segW >= 3 && segW <= rowH * 0.8) {
-          // 找到疑似横杠的片段，估算左右数字数
           const leftSegs = segments.filter((s) => s.end < seg.start && s.end - s.start > segW * 0.5);
           const rightSegs = segments.filter((s) => s.start > seg.end && s.end - s.start > segW * 0.5);
           if (leftSegs.length >= 1 && rightSegs.length >= 1) {
-            // 返回简单模式提示，不做OCR
             resolve(`${'?'.repeat(Math.min(3, leftSegs.length))}-${'?'.repeat(Math.min(4, rightSegs.length))}`);
             return;
           }
@@ -341,18 +309,17 @@ function countDigitGaps(colSums: number[], threshold: number): number {
 
 /**
  * 从一张大图中自动检测并切割出多个棱石/卡片
- * 
- * 多级检测策略（针对真实照片改进：白色/米色背景的场景）
- *  - Level 1 - 先用严格阈值检测（色差 > 40）→ 找明显的彩色物体
- *  - Level 2 - 如果找到的太少，用更宽松阈值重试
- *  - Level 3 - 如果还是太少，用更宽松纹理检测
+ *
+ * 双策略检测（针对米色/灰色/粉色背景的真实场景）：
+ *  - 主策略：用更大邻域(11x11)的局部对比来找物体 —— 不依赖背景色
+ *  - 兜底策略：网格分割（把图按 4-6 等分，把有足够"变化"的格子合并为单个物区域
  */
 export async function autoSplitHeartShapes(imageData: string): Promise<string[]> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      // Step 1: 准备画布
-      const maxDim = 1200;
+      // Step 1: 缩小到 800px 分析
+      const maxDim = 800;
       let w = img.width;
       let h = img.height;
       const scale = Math.min(1, maxDim / Math.max(w, h));
@@ -368,182 +335,203 @@ export async function autoSplitHeartShapes(imageData: string): Promise<string[]>
       const data = imageDataObj.data;
       const totalPixels = w * h;
 
-      // ===== Step 2: 找背景色（从边缘区域采样）=====
-      const bins: Map<string, { count: number; rSum: number; gSum: number; bSum: number }> = new Map();
-      const edgeBins: [number, number, number, number][] = [
-        [0, 0, Math.min(80, w), Math.min(80, h)],
-        [w - Math.min(80, w), 0, Math.min(80, w), Math.min(80, h)],
-        [0, h - Math.min(80, h), Math.min(80, w), Math.min(80, h)],
-        [w - Math.min(80, w), h - Math.min(80, h), Math.min(80, w), Math.min(80, h)],
-        [Math.floor(w / 2) - 40, 0, 80, 60],
-      ];
-      for (const [rx, ry, rw, rh] of edgeBins) {
-        for (let y = ry; y < Math.min(h, ry + rh); y += 3) {
-          for (let x = rx; x < Math.min(w, rx + rw); x += 3) {
-            const i = (y * w + x) * 4;
-            const r = data[i], g = data[i + 1], b = data[i + 2];
-            const key = `${r >> 5}-${g >> 5}-${b >> 5}`;
-            let bin = bins.get(key);
-            if (!bin) { bin = { count: 0, rSum: 0, gSum: 0, bSum: 0 }; bins.set(key, bin); }
-            bin.count++; bin.rSum += r; bin.gSum += g; bin.bSum += b;
-          }
-        }
-      }
-      let maxCount = 0, bgR = 230, bgG = 230, bgB = 230;
-      for (const bin of bins.values()) {
-        if (bin.count > maxCount) {
-          maxCount = bin.count;
-          bgR = Math.round(bin.rSum / bin.count);
-          bgG = Math.round(bin.gSum / bin.count);
-          bgB = Math.round(bin.bSum / bin.count);
-        }
-      }
-
-      // ===== Step 3: 多次检测用的函数 =====
-      function detectOnce(
-        colorDiffThreshold: number,
-        varianceThreshold: number,
-        saturationThreshold: number,
-        maxAreaRatio: number,
-      ): { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] {
-        // 计算局部方差
-        const variance: Float32Array = new Float32Array(totalPixels);
-        for (let y = 1; y < h - 1; y++) {
-          for (let x = 1; x < w - 1; x++) {
-            const i = (y * w + x) * 4;
-            const r = data[i], g = data[i + 1], b = data[i + 2];
-            let sumDiff = 0;
-            let cnt = 0;
-            for (let dy2 = -1; dy2 <= 1; dy2++) {
-              for (let dx2 = -1; dx2 <= 1; dx2++) {
-                if (dx2 === 0 && dy2 === 0) continue;
-                const ni = ((y + dy2) * w + (x + dx2)) * 4;
-                const dr = r - data[ni], dg = g - data[ni + 1], db = b - data[ni + 2];
-                sumDiff += Math.sqrt(dr * dr + dg * dg + db * db);
-                cnt++;
-              }
-            }
-            variance[y * w + x] = sumDiff / cnt;
-          }
-        }
-
-        // 前景标记
-        const fg: Uint8Array = new Uint8Array(totalPixels);
-        for (let y = 0; y < h; y++) {
-          for (let x = 0; x < w; x++) {
-            const i = (y * w + x) * 4;
-            const r = data[i], g = data[i + 1], b = data[i + 2];
-            const saturation = Math.max(r, g, b) - Math.min(r, g, b);
-            const dr = r - bgR, dg = g - bgG, db = b - bgB;
-            const colorDiff = Math.sqrt(dr * dr + dg * dg + db * db);
-            if (colorDiff > colorDiffThreshold || saturation > saturationThreshold || variance[y * w + x] > varianceThreshold) {
-              fg[y * w + x] = 1;
+      // ===== Step 2: 计算 "局部对比量" 图（更大邻域）
+      const contrast: Float32Array = new Float32Array(totalPixels);
+      const kernel = 5; // 11x11 邻域
+      for (let y = kernel; y < h - kernel; y++) {
+        for (let x = kernel; x < w - kernel; x++) {
+          const ci = (y * w + x) * 4;
+          const cr = data[ci], cg = data[ci + 1], cb = data[ci + 2];
+          let maxDiff = 0;
+          let sumDiff = 0;
+          let cnt = 0;
+          for (let dy2 = -kernel; dy2 <= kernel; dy2 += 2) {
+            for (let dx2 = -kernel; dx2 <= kernel; dx2 += 2) {
+              if (dx2 === 0 && dy2 === 0) continue;
+              const ni = ((y + dy2) * w + (x + dx2)) * 4;
+              const dr = cr - data[ni], dg = cg - data[ni + 1], db = cb - data[ni + 2];
+              const diff = Math.sqrt(dr * dr + dg * dg + db * db);
+              if (diff > maxDiff) maxDiff = diff;
+              sumDiff += diff;
+              cnt++;
             }
           }
+          contrast[y * w + x] = Math.max(maxDiff * 0.6, (sumDiff / Math.max(1, cnt)) * 0.4);
         }
+      }
 
-        // 轻度膨胀（填充边缘断裂）
-        const fg2: Uint8Array = new Uint8Array(totalPixels);
-        for (let y = 1; y < h - 1; y++) {
-          for (let x = 1; x < w - 1; x++) {
-            if (fg[y * w + x] === 1) { fg2[y * w + x] = 1; continue; }
-            let ngCount = 0;
-            for (let dy2 = -1; dy2 <= 1; dy2++)
-              for (let dx2 = -1; dx2 <= 1; dx2++) {
-                if (dx2 === 0 && dy2 === 0) continue;
-                if (fg[(y + dy2) * w + (x + dx2)] === 1) ngCount++;
-              }
-            if (ngCount >= 4) fg2[y * w + x] = 1;
+      // ===== Step 3: 找"有足够对比量"的连通域
+      const sortedContrastVals: number[] = [];
+      for (let i = 0; i < totalPixels; i++) if (contrast[i] > 0) sortedContrastVals.push(contrast[i]);
+      sortedContrastVals.sort((a, b) => a - b);
+      let medianContrast = 15;
+      if (sortedContrastVals.length > 0) {
+        medianContrast = sortedContrastVals[Math.floor(sortedContrastVals.length * 0.5)];
+      }
+      const fgThresh = Math.max(8, medianContrast * 0.8);
+
+      const fg: Uint8Array = new Uint8Array(totalPixels);
+      for (let i = 0; i < totalPixels; i++) {
+        if (contrast[i] > fgThresh) fg[i] = 1;
+      }
+
+      // 轻度膨胀
+      const fg2: Uint8Array = new Uint8Array(totalPixels);
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          if (fg[y * w + x] === 1) { fg2[y * w + x] = 1; continue; }
+          let ngCount = 0;
+          for (let dy2 = -1; dy2 <= 1; dy2++)
+            for (let dx2 = -1; dx2 <= 1; dx2++) {
+              if (dx2 === 0 && dy2 === 0) continue;
+              if (fg[(y + dy2) * w + (x + dx2)] === 1) ngCount++;
+            }
+          if (ngCount >= 3) fg2[y * w + x] = 1;
+        }
+      }
+
+      // ===== Step 4: 连通域（BFS）
+      const visited = new Uint8Array(totalPixels);
+      const regions: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] = [];
+      const queue: number[] = [];
+      const dxOff = [1, -1, 0, 0, 1, 1, -1, -1];
+      const dyOff = [0, 0, 1, -1, 1, -1, 1, -1];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const idx = y * w + x;
+          if (visited[idx] || fg2[idx] === 0) continue;
+          queue.length = 0; queue.push(idx); visited[idx] = 1;
+          let minX = x, maxX = x, minY = y, maxY = y, area = 0, sumX = 0, sumY = 0;
+          while (queue.length > 0) {
+            const cur = queue.pop()!;
+            const cy3 = Math.floor(cur / w);
+            const cx3 = cur - cy3 * w;
+            area++; sumX += cx3; sumY += cy3;
+            if (cx3 < minX) minX = cx3;
+            if (cx3 > maxX) maxX = cx3;
+            if (cy3 < minY) minY = cy3;
+            if (cy3 > maxY) maxY = cy3;
+            for (let k = 0; k < 8; k++) {
+              const nx = cx3 + dxOff[k]; const ny = cy3 + dyOff[k];
+              if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+              const ni = ny * w + nx;
+              if (!visited[ni] && fg2[ni] === 1) { visited[ni] = 1; queue.push(ni); }
+            }
           }
+          regions.push({ x0: minX, y0: minY, x1: maxX, y1: maxY, area, cx: sumX / area, cy: sumY / area });
         }
+      }
 
-        // 连通域（BFS）
-        const visited = new Uint8Array(totalPixels);
-        const regions: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] = [];
-        const dx8 = [1, -1, 0, 0, 1, 1, -1, -1];
-        const dy8 = [0, 0, 1, -1, 1, -1, 1, -1];
-        const queue: number[] = [];
-        for (let y = 0; y < h; y++) {
-          for (let x = 0; x < w; x++) {
-            const idx = y * w + x;
-            if (visited[idx] || fg2[idx] === 0) continue;
-            queue.length = 0; queue.push(idx); visited[idx] = 1;
-            let minX = x, maxX = x, minY = y, maxY = y, area = 0, sumX = 0, sumY = 0;
-            while (queue.length > 0) {
-              const cur = queue.pop()!;
-              const cy3 = Math.floor(cur / w);
-              const cx3 = cur - cy3 * w;
-              area++; sumX += cx3; sumY += cy3;
-              if (cx3 < minX) minX = cx3;
-              if (cx3 > maxX) maxX = cx3;
-              if (cy3 < minY) minY = cy3;
-              if (cy3 > maxY) maxY = cy3;
-              for (let k = 0; k < 8; k++) {
-                const nx = cx3 + dx8[k]; const ny = cy3 + dy8[k];
-                if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-                const ni = ny * w + nx;
-                if (!visited[ni] && fg2[ni] === 1) { visited[ni] = 1; queue.push(ni); }
+      // ===== Step 5: 过滤
+      const minArea = Math.max(300, totalPixels * 0.0015);
+      const maxArea = totalPixels * 0.25;
+      let filteredRegions = regions.filter((r) => {
+        if (r.area < minArea || r.area > maxArea) return false;
+        const rw = r.x1 - r.x0;
+        const rh = r.y1 - r.y0;
+        if (rw === 0 || rh === 0) return false;
+        const aspect = rw / rh;
+        if (aspect < 0.3 || aspect > 3.0) return false;
+        const fillRatio = r.area / (rw * rh);
+        if (fillRatio < 0.05) return false;
+        return true;
+      });
+
+      // ===== Step 6: 如果主策略检测太少 (< 2)，用网格分割兜底
+      if (filteredRegions.length < 2) {
+        const gridResults: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[][] = [];
+
+        for (const gridN of [4, 5, 6]) {
+          const gw = Math.floor(w / gridN);
+          const gh = Math.floor(h / gridN);
+          const grid: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] = [];
+          for (let gy = 0; gy < gridN; gy++) {
+            for (let gx = 0; gx < gridN; gx++) {
+              const gx0 = gx * gw;
+              const gy0 = gy * gh;
+              const gx1 = Math.min(w, gx0 + gw);
+              const gy1 = Math.min(h, gy0 + gh);
+              let cellSum = 0;
+              let cellCnt = 0;
+              for (let y = gy0; y < gy1; y += 3) {
+                for (let x = gx0; x < gx1; x += 3) {
+                  cellSum += contrast[y * w + x];
+                  cellCnt++;
+                }
+              }
+              const cellAvg = cellSum / Math.max(1, cellCnt);
+              if (cellAvg > medianContrast * 0.7) {
+                grid.push({
+                  x0: gx0, y0: gy0, x1: gx1, y1: gy1,
+                  area: (gx1 - gx0) * (gy1 - gy0),
+                  cx: (gx0 + gx1) / 2, cy: (gy0 + gy1) / 2,
+                });
               }
             }
-            regions.push({ x0: minX, y0: minY, x1: maxX, y1: maxY, area, cx: sumX / area, cy: sumY / area });
           }
+          gridResults.push(grid);
         }
+        const bestGrid = gridResults.reduce((best, cur) => (cur.length > best.length ? cur : best), gridResults[0]);
 
-        // 过滤尺寸+形状
-        const minArea = Math.max(200, totalPixels * 0.0008);
-        const maxArea = totalPixels * maxAreaRatio;
-        return regions.filter((r) => {
-          if (r.area < minArea || r.area > maxArea) return false;
-          const rw = r.x1 - r.x0;
-          const rh = r.y1 - r.y0;
-          if (rw === 0 || rh === 0) return false;
-          const aspect = rw / rh;
-          if (aspect < 0.4 || aspect > 2.5) return false;
-          const fillRatio = r.area / (rw * rh);
-          if (fillRatio < 0.10 || fillRatio > 0.98) return false;
-          return true;
-        });
+        if (bestGrid.length > 0) {
+          const merged: { x0: number; y0: number; x1: number; y1: number; area: number; cx: number; cy: number; }[] = [];
+          const usedCell = new Uint8Array(bestGrid.length);
+          for (let i = 0; i < bestGrid.length; i++) {
+            if (usedCell[i]) continue;
+            let mergedReg = { ...bestGrid[i] };
+            usedCell[i] = 1;
+            let changed = true;
+            while (changed) {
+              changed = false;
+              for (let j = 0; j < bestGrid.length; j++) {
+                if (usedCell[j]) continue;
+                const other = bestGrid[j];
+                const dx = Math.max(mergedReg.x0, other.x0) - Math.min(mergedReg.x1, other.x1);
+                const dy = Math.max(mergedReg.y0, other.y0) - Math.min(mergedReg.y1, other.y1);
+                if (dx <= 0 && dy <= 0) {
+                  mergedReg.x0 = Math.min(mergedReg.x0, other.x0);
+                  mergedReg.y0 = Math.min(mergedReg.y0, other.y0);
+                  mergedReg.x1 = Math.max(mergedReg.x1, other.x1);
+                  mergedReg.y1 = Math.max(mergedReg.y1, other.y1);
+                  mergedReg.area = (mergedReg.x1 - mergedReg.x0) * (mergedReg.y1 - mergedReg.y0);
+                  mergedReg.cx = (mergedReg.x0 + mergedReg.x1) / 2;
+                  mergedReg.cy = (mergedReg.y0 + mergedReg.y1) / 2;
+                  usedCell[j] = 1;
+                  changed = true;
+                }
+              }
+            }
+            merged.push(mergedReg);
+          }
+          filteredRegions = merged;
+        }
       }
 
-      // ===== Step 4: 三级检测，选最多的一次 =====
-      // 先用较严格参数（能区分靠得很近的物体）
-      let bestRegions = detectOnce(40, 20, 25, 0.12);
-      // 太少就用中等阈值
-      if (bestRegions.length < 3) {
-        const r2 = detectOnce(28, 12, 18, 0.15);
-        if (r2.length > bestRegions.length) bestRegions = r2;
-      }
-      // 还太少就用更宽松阈值
-      if (bestRegions.length < 3) {
-        const r3 = detectOnce(18, 8, 10, 0.20);
-        if (r3.length > bestRegions.length) bestRegions = r3;
-      }
-
-      // 检测到 0-1 个：认为是"单个物品"，返回整个原图
-      if (bestRegions.length <= 1) {
+      // ===== Step 7: 如果还是太少 (< 2)，返回整张图
+      if (filteredRegions.length < 2) {
         resolve([imageData]);
         return;
       }
 
       // 排序：从上到下，从左到右
-      bestRegions.sort((a, b) => {
-        const rw = Math.max(a.y1 - a.y0, b.y1 - b.y0);
-        if (Math.abs(a.cy - b.cy) > rw * 0.6) return a.cy - b.cy;
+      filteredRegions.sort((a, b) => {
+        const ah = a.y1 - a.y0;
+        if (Math.abs(a.cy - b.cy) > ah * 0.6) return a.cy - b.cy;
         return a.cx - b.cx;
       });
 
-      // 裁剪每个区域
+      // ===== Step 8: 裁剪（减小 padding 到 10%）
       const crops: string[] = [];
       const scaleX = img.width / w;
       const scaleY = img.height / h;
       const outCanvas = document.createElement('canvas');
       const outCtx = outCanvas.getContext('2d');
       if (!outCtx) { resolve([imageData]); return; }
-      for (const r of bestRegions) {
+      for (const r of filteredRegions) {
         const regionW = r.x1 - r.x0;
         const regionH = r.y1 - r.y0;
-        const padX = Math.max(15, Math.floor(regionW * 0.25));
-        const padY = Math.max(15, Math.floor(regionH * 0.25));
+        const padX = Math.max(8, Math.floor(regionW * 0.10));
+        const padY = Math.max(8, Math.floor(regionH * 0.10));
         const x0 = Math.max(0, r.x0 - padX);
         const y0 = Math.max(0, r.y0 - padY);
         const x1 = Math.min(w, r.x1 + padX);
@@ -563,14 +551,7 @@ export async function autoSplitHeartShapes(imageData: string): Promise<string[]>
 }
 
 /**
- * 把物品图像裁剪并矫正为正立的心形：
- * 1. 用不透明区域作为内容区
- * 2. 检测内容主轴方向（简化为检测顶部尖点）
- * 3. 输出一个正方形 PNG（透明背景）
- *
- * 由于浏览器端无完整形状分析，这里采用简化策略：
- * - 找到内容的中心区域并裁剪
- * - 让它变成正方形
+ * 把物品图像裁剪并矫正为正立的心形
  */
 export async function cropToSquare(imageData: string, size = 480): Promise<string> {
   return new Promise((resolve) => {
@@ -584,7 +565,6 @@ export async function cropToSquare(imageData: string, size = 480): Promise<strin
         resolve(imageData);
         return;
       }
-      // 以 contain 方式填充
       const scale = Math.max(size / img.width, size / img.height);
       const drawW = img.width * scale;
       const drawH = img.height * scale;
@@ -600,7 +580,6 @@ export async function cropToSquare(imageData: string, size = 480): Promise<strin
 
 /**
  * 创建一个带心形遮罩的图像：把非心形区域变成透明
- * 心形在视觉上是上宽下窄（底部尖）
  */
 export async function applyHeartMask(imageData: string): Promise<string> {
   return new Promise((resolve) => {
@@ -617,28 +596,22 @@ export async function applyHeartMask(imageData: string): Promise<string> {
       }
       ctx.clearRect(0, 0, size, size);
 
-      // 画心形路径
       ctx.save();
       ctx.beginPath();
       const cx = size / 2;
       const cy = size / 2;
-      // 参数化心形（经典心形公式）
       const topY = cy - size * 0.35;
-      // 使用贝塞尔曲线绘制心形
-      ctx.moveTo(cx, cy + size * 0.42); // 底部尖
-      // 左侧
+      ctx.moveTo(cx, cy + size * 0.42);
       ctx.bezierCurveTo(
-        cx - size * 0.55, cy,           // 左侧控制点1
-        cx - size * 0.45, topY - size * 0.02, // 左侧控制点2
-        cx - size * 0.18, topY          // 左上弧终点
+        cx - size * 0.55, cy,
+        cx - size * 0.45, topY - size * 0.02,
+        cx - size * 0.18, topY
       );
-      // 左半心的左上圆
       ctx.bezierCurveTo(
-        cx - size * 0.02, topY - size * 0.15, // 内部控制点
-        cx, topY + size * 0.02,               // 顶部中点
-        cx, topY + size * 0.08                // 顶部过渡
+        cx - size * 0.02, topY - size * 0.15,
+        cx, topY + size * 0.02,
+        cx, topY + size * 0.08
       );
-      // 右半心（对称）
       ctx.bezierCurveTo(
         cx, topY + size * 0.02,
         cx + size * 0.02, topY - size * 0.15,
@@ -652,7 +625,6 @@ export async function applyHeartMask(imageData: string): Promise<string> {
       ctx.closePath();
       ctx.clip();
 
-      // 在裁剪区域内画图片
       const scale = Math.max(size / img.width, size / img.height);
       const drawW = img.width * scale;
       const drawH = img.height * scale;
@@ -708,7 +680,7 @@ export function makeEmptyImage(side: ImageSide): ItemImage {
 }
 
 /**
- * 把代码作为默认显示名：如果用户没填 name，就用 code
+ * 把代码作为默认显示名
  */
 export function getDisplayName(item: { name: string; code: string }): string {
   if (item.name && item.name.trim()) return item.name;
